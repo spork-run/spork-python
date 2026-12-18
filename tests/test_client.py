@@ -2,9 +2,12 @@ import asyncio
 import hashlib
 import hmac
 import http.server
+import io
 import json
 import os
+import pathlib
 import secrets
+import tempfile
 import threading
 import unittest
 
@@ -13,6 +16,8 @@ from spork_run import (
     RawTextResult,
     SporkApiError,
     SporkClient,
+    SporkError,
+    construct_webhook_event,
     verify_webhook_signature,
 )
 
@@ -268,6 +273,66 @@ class TestSporkClient(unittest.TestCase):
             srv.server_close()
             trap.shutdown()
             trap.server_close()
+
+    def test_13_unicode_webhook_guard_path_upload_context_mgr_and_batch_settled(self) -> None:
+        # Unicode superscript digit '²' must return False, NEVER raise ValueError
+        self.assertFalse(verify_webhook_signature("{}", f"t=²,v1={'a' * 64}", "whsec_x"))
+
+        secret = "whsec_evt"
+        now = 1760000000
+        body = '{"event":"job.succeeded","job_id":"job_77"}'
+        sig = hmac.new(secret.encode(), f"{now}.{body}".encode(), hashlib.sha256).hexdigest()
+        evt = construct_webhook_event(body, f"t={now},v1={sig}", secret, now_sec=now)
+        self.assertEqual(evt["job_id"], "job_77")
+        with self.assertRaises(SporkError):
+            construct_webhook_event(body, None, secret)
+
+        # Path & BytesIO file upload with automatic filename + MIME inference + redacted repr
+        seen_ct = ""
+        seen_body = b""
+
+        def fake_open(req, timeout):
+            nonlocal seen_ct, seen_body
+            seen_ct = req.get_header("Content-type") or ""
+            seen_body = req.data or b""
+            return 200, {}, b'{"job_id":"job_path","credits_used":1}'
+
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "shoe.jpg"
+            p.write_bytes(b"JPGDATA")
+            with SporkClient("spork_live_secret_xyz", opener=fake_open) as client:
+                self.assertNotIn("spork_live_secret_xyz", repr(client))
+                client.remove_background_file(p)
+                self.assertIn('filename="shoe.jpg"', seen_body.decode("latin1"))
+                self.assertIn("Content-Type: image/jpeg", seen_body.decode("latin1"))
+
+                client.remove_background_file(io.BytesIO(b"PNGDATA"), "cut.png")
+                self.assertIn("Content-Type: image/png", seen_body.decode("latin1"))
+
+                settled = client.batch(
+                    [1, 2, 3],
+                    lambda n: (_ for _ in ()).throw(RuntimeError("bad")) if n == 2 else n * 10,
+                    concurrency=2,
+                    return_exceptions=True,
+                )
+                self.assertEqual(settled[0], 10)
+                self.assertIsInstance(settled[1], RuntimeError)
+                self.assertEqual(settled[2], 30)
+
+        async def check_async() -> None:
+            async with AsyncSporkClient("spork_live_secret_xyz") as ac:
+                self.assertNotIn("spork_live_secret_xyz", repr(ac))
+                self.assertTrue(len(AsyncSporkClient.new_idempotency_key()) >= 32)
+                async def work(n: int) -> int:
+                    if n == 2:
+                        raise RuntimeError("aboom")
+                    return n * 10
+                out = await ac.batch([1, 2, 3], work, concurrency=2, return_exceptions=True)
+                self.assertEqual(out[0], 10)
+                self.assertIsInstance(out[1], RuntimeError)
+                self.assertEqual(out[2], 30)
+
+        asyncio.run(check_async())
 
 
 if __name__ == "__main__":

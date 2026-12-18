@@ -1,18 +1,21 @@
 from __future__ import annotations
 
 import concurrent.futures
+import email.utils
 import json
+import mimetypes
 import os
 import random
+import socket
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from typing import Any, Callable, Iterable, Sequence, TypeVar, cast
+from typing import Any, BinaryIO, Callable, Iterable, Sequence, TypeVar, cast
 
 from .constants import DEFAULT_BASE_URL, Endpoints
-from .errors import BinaryResult, RawTextResult, SporkApiError
+from .errors import BinaryResult, RawTextResult, SporkApiError, SporkTimeoutError, SporkTransportError
 from .types import (
     BillingPacksResponse,
     EstimateCostResponse,
@@ -60,14 +63,57 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
+FileInput = bytes | os.PathLike[str] | BinaryIO
+
+
 def parse_retry_after(value: str | None) -> float | None:
     if not value:
         return None
+    stripped = value.strip()
     try:
-        parsed = float(value.strip())
+        parsed = float(stripped)
         return parsed if parsed >= 0 else None
     except ValueError:
+        pass
+    try:
+        dt = email.utils.parsedate_to_datetime(stripped)
+        return max(0.0, dt.timestamp() - time.time())
+    except Exception:
         return None
+
+
+def resolve_file_input(
+    file: FileInput,
+    filename: str | None = None,
+    content_type: str | None = None,
+) -> tuple[bytes, str, str]:
+    inferred_name = filename
+    if isinstance(file, (bytes, bytearray, memoryview)):
+        raw = bytes(file)
+    elif isinstance(file, os.PathLike):
+        path_str = os.fspath(file)
+        if not inferred_name:
+            inferred_name = os.path.basename(path_str)
+        with open(path_str, "rb") as fh:
+            raw = fh.read()
+    elif hasattr(file, "read") and callable(file.read):
+        if not inferred_name:
+            file_name_attr = getattr(file, "name", None)
+            if isinstance(file_name_attr, str) and file_name_attr:
+                inferred_name = os.path.basename(file_name_attr)
+        chunk = file.read()
+        if not isinstance(chunk, (bytes, bytearray, memoryview)):
+            raise TypeError("File object must be opened in binary mode ('rb').")
+        raw = bytes(chunk)
+    else:
+        raise TypeError("file must be bytes, os.PathLike, or a binary file-like object.")
+
+    final_name = inferred_name or "upload"
+    final_ct = content_type
+    if not final_ct:
+        guessed, _ = mimetypes.guess_type(final_name)
+        final_ct = guessed or "application/octet-stream"
+    return raw, final_name, final_ct
 
 
 def encode_multipart(
@@ -78,12 +124,13 @@ def encode_multipart(
     fields: dict[str, Any] | None = None,
 ) -> tuple[str, bytes]:
     boundary = f"spork-{uuid.uuid4().hex}"
-    safe_name = filename.replace('"', "").replace("\r", "").replace("\n", "")
+    safe_name = filename.replace('"', "").replace("\r", "").replace("\n", "") or "upload"
+    safe_ct = content_type.replace("\r", "").replace("\n", "") or "application/octet-stream"
     parts: list[bytes] = []
     parts.append(
         f"--{boundary}\r\n"
         f'Content-Disposition: form-data; name="{file_field}"; filename="{safe_name}"\r\n'
-        f"Content-Type: {content_type}\r\n\r\n".encode("utf-8")
+        f"Content-Type: {safe_ct}\r\n\r\n".encode("utf-8")
         + file_bytes
         + b"\r\n"
     )
@@ -91,10 +138,11 @@ def encode_multipart(
         for k, v in fields.items():
             if v is None:
                 continue
+            safe_k = str(k).replace('"', "").replace("\r", "").replace("\n", "")
             val = json.dumps(v) if isinstance(v, (dict, list)) else ("true" if v is True else "false" if v is False else str(v))
             parts.append(
                 f"--{boundary}\r\n"
-                f'Content-Disposition: form-data; name="{k}"\r\n\r\n'
+                f'Content-Disposition: form-data; name="{safe_k}"\r\n\r\n'
                 f"{val}\r\n".encode("utf-8")
             )
     parts.append(f"--{boundary}--\r\n".encode("utf-8"))
@@ -119,6 +167,7 @@ def build_jobs_path(
 
 def decode_api_error(status: int, headers: dict[str, str], body: bytes) -> SporkApiError:
     retry_after = parse_retry_after(headers.get("retry-after"))
+    raw_text = body.decode("utf-8", errors="replace")[:2000] if body else None
     try:
         parsed = json.loads(body.decode("utf-8")) if body else {}
         if not isinstance(parsed, dict):
@@ -132,6 +181,7 @@ def decode_api_error(status: int, headers: dict[str, str], body: bytes) -> Spork
         request_id=headers.get("x-request-id"),
         details=parsed,
         retry_after_seconds=retry_after,
+        raw_body=raw_text,
     )
 
 
@@ -205,6 +255,18 @@ class SporkClient:
         self._url_opener = urllib.request.build_opener(_NoRedirectHandler())
         self._opener = opener or self._default_open
 
+    def __repr__(self) -> str:
+        return f"SporkClient(base_url={self._base_url!r}, api_key='[REDACTED]')"
+
+    def __enter__(self) -> SporkClient:
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        self.close()
+
+    def close(self) -> None:
+        return None
+
     @staticmethod
     def new_idempotency_key() -> str:
         return str(uuid.uuid4())
@@ -264,18 +326,22 @@ class SporkClient:
             req = urllib.request.Request(url, data=data, headers=headers, method=method)
             try:
                 status, resp_headers, body = self._opener(req, self._timeout)
-            except (urllib.error.URLError, TimeoutError, OSError):
+            except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
                 if not can_retry or i == attempts - 1:
-                    raise
-                time.sleep(min(4.0, 0.3 * (2**i)))
+                    if isinstance(exc, (TimeoutError, socket.timeout)) or (
+                        isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, (TimeoutError, socket.timeout))
+                    ):
+                        raise SporkTimeoutError(f"Spork API request timed out after {self._timeout}s.") from exc
+                    raise SporkTransportError(f"Spork API transport error: {exc}") from exc
+                time.sleep(min(4.0, 0.3 * (2**i) + random.uniform(0.0, 0.4)))
                 continue
-            if not can_retry or i == attempts - 1 or status not in (429, 502, 503):
+            if not can_retry or i == attempts - 1 or status not in (429, 502, 503, 504):
                 break
             retry_after = parse_retry_after(resp_headers.get("retry-after"))
             if status == 429 and retry_after is not None and retry_after > 30:
                 break
             jitter = random.uniform(0.0, 0.4)
-            delay = min(15.0, retry_after + jitter) if (retry_after is not None and retry_after > 0) else min(4.0, 0.3 * (2**i) + jitter)
+            delay = (retry_after + jitter) if (retry_after is not None and retry_after > 0) else min(4.0, 0.3 * (2**i) + jitter)
             time.sleep(delay)
 
         return status, resp_headers, body
@@ -300,11 +366,21 @@ class SporkClient:
         worker: Callable[[TItem], TOut],
         *,
         concurrency: int = 8,
-    ) -> list[TOut]:
+        return_exceptions: bool = False,
+    ) -> list[Any]:
         item_list = list(items)
         if not item_list:
             return []
         max_workers = max(1, min(int(concurrency), len(item_list)))
+        if return_exceptions:
+            def safe_worker(item: TItem) -> Any:
+                try:
+                    return worker(item)
+                except Exception as exc:
+                    return exc
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+                return list(pool.map(safe_worker, item_list))
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
             return list(pool.map(worker, item_list))
 
@@ -341,16 +417,18 @@ class SporkClient:
         return self._request_binary("POST", Endpoints.BG_REMOVE, {**params, "response": "binary"}, idempotency_key=idempotency_key)
 
     def remove_background_file(
-        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> RemoveBackgroundResponse:
-        ct, body = encode_multipart("image_file", file_bytes, filename, content_type, {**params, "response": "json"})
+        raw_bytes, name, mime = resolve_file_input(file, filename, content_type)
+        ct, body = encode_multipart("image_file", raw_bytes, name, mime, {**params, "response": "json"})
         status, headers, raw = self._execute("POST", Endpoints.BG_REMOVE, raw_body=body, content_type=ct, accept="application/json", idempotency_key=idempotency_key)
         return cast(RemoveBackgroundResponse, decode_json_response(status, headers, raw))
 
     def remove_background_file_binary(
-        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> BinaryResult:
-        ct, body = encode_multipart("image_file", file_bytes, filename, content_type, {**params, "response": "binary"})
+        raw_bytes, name, mime = resolve_file_input(file, filename, content_type)
+        ct, body = encode_multipart("image_file", raw_bytes, name, mime, {**params, "response": "binary"})
         status, headers, raw = self._execute("POST", Endpoints.BG_REMOVE, raw_body=body, content_type=ct, accept="application/octet-stream, image/*", idempotency_key=idempotency_key)
         return decode_binary_response(status, headers, raw)
 
@@ -361,16 +439,18 @@ class SporkClient:
         return self._request_binary("POST", Endpoints.IMAGE, {**params, "response": "binary"}, idempotency_key=idempotency_key)
 
     def image_transform_file(
-        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> TransformImageResponse:
-        ct, body = encode_multipart("image_file", file_bytes, filename, content_type, {**params, "response": "json"})
+        raw_bytes, name, mime = resolve_file_input(file, filename, content_type)
+        ct, body = encode_multipart("image_file", raw_bytes, name, mime, {**params, "response": "json"})
         status, headers, raw = self._execute("POST", Endpoints.IMAGE, raw_body=body, content_type=ct, accept="application/json", idempotency_key=idempotency_key)
         return cast(TransformImageResponse, decode_json_response(status, headers, raw))
 
     def image_transform_file_binary(
-        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> BinaryResult:
-        ct, body = encode_multipart("image_file", file_bytes, filename, content_type, {**params, "response": "binary"})
+        raw_bytes, name, mime = resolve_file_input(file, filename, content_type)
+        ct, body = encode_multipart("image_file", raw_bytes, name, mime, {**params, "response": "binary"})
         status, headers, raw = self._execute("POST", Endpoints.IMAGE, raw_body=body, content_type=ct, accept="application/octet-stream, image/*", idempotency_key=idempotency_key)
         return decode_binary_response(status, headers, raw)
 
@@ -407,16 +487,18 @@ class SporkClient:
         return decode_raw_text_response(status, headers, raw)
 
     def transcribe_file(
-        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> TranscribeAudioResponse:
-        ct, body = encode_multipart("file", file_bytes, filename, content_type, {**params, "response": "json"})
+        raw_bytes, name, mime = resolve_file_input(file, filename, content_type)
+        ct, body = encode_multipart("file", raw_bytes, name, mime, {**params, "response": "json"})
         status, headers, raw = self._execute("POST", Endpoints.TRANSCRIBE, raw_body=body, content_type=ct, accept="application/json", idempotency_key=idempotency_key)
         return cast(TranscribeAudioResponse, decode_json_response(status, headers, raw))
 
     def transcribe_file_raw(
-        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> RawTextResult:
-        ct, body = encode_multipart("file", file_bytes, filename, content_type, {**params, "response": "raw"})
+        raw_bytes, name, mime = resolve_file_input(file, filename, content_type)
+        ct, body = encode_multipart("file", raw_bytes, name, mime, {**params, "response": "raw"})
         status, headers, raw = self._execute(
             "POST", Endpoints.TRANSCRIBE, raw_body=body, content_type=ct, accept="text/plain, text/vtt, application/x-subrip", idempotency_key=idempotency_key
         )

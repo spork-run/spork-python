@@ -9,6 +9,7 @@ from typing import Any, Awaitable, Callable, Iterable, Sequence, TypeVar, cast
 from .client import (
     IDEMPOTENT_TOOL_PATHS,
     SDK_HEADER,
+    FileInput,
     SporkClient,
     build_jobs_path,
     decode_binary_response,
@@ -16,9 +17,10 @@ from .client import (
     decode_raw_text_response,
     encode_multipart,
     parse_retry_after,
+    resolve_file_input,
 )
 from .constants import DEFAULT_BASE_URL, Endpoints
-from .errors import BinaryResult, RawTextResult
+from .errors import BinaryResult, RawTextResult, SporkTimeoutError, SporkTransportError
 from .types import (
     BillingPacksResponse,
     EstimateCostResponse,
@@ -67,6 +69,50 @@ class AsyncSporkClient:
             auto_idempotency_key=auto_idempotency_key,
         )
         self._transport = transport
+
+    def __repr__(self) -> str:
+        return f"AsyncSporkClient(base_url={self._sync._base_url!r}, api_key='[REDACTED]')"
+
+    async def __aenter__(self) -> AsyncSporkClient:
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        return None
+
+    @staticmethod
+    def new_idempotency_key() -> str:
+        return SporkClient.new_idempotency_key()
+
+    @classmethod
+    def from_httpx(
+        cls,
+        httpx_client: Any,
+        api_key: str | None = None,
+        base_url: str = DEFAULT_BASE_URL,
+        timeout: float = 60.0,
+        max_retries: int = 2,
+        auto_idempotency_key: bool = False,
+    ) -> AsyncSporkClient:
+        """Create an AsyncSporkClient backed by an httpx.AsyncClient (pooled, true async I/O)."""
+        async def _httpx_transport(
+            method: str, url: str, headers: dict[str, str], data: bytes | None, req_timeout: float
+        ) -> tuple[int, dict[str, str], bytes]:
+            resp = await httpx_client.request(
+                method, url, headers=headers, content=data, timeout=req_timeout, follow_redirects=False
+            )
+            return resp.status_code, dict(resp.headers), resp.content
+
+        return cls(
+            api_key=api_key,
+            base_url=base_url,
+            timeout=timeout,
+            max_retries=max_retries,
+            auto_idempotency_key=auto_idempotency_key,
+            transport=_httpx_transport,
+        )
 
     async def _execute(
         self,
@@ -122,18 +168,22 @@ class AsyncSporkClient:
             try:
                 status, raw_headers, body = await self._transport(method, url, headers, data, self._sync._timeout)
                 resp_headers = {k.lower(): v for k, v in raw_headers.items()}
-            except (TimeoutError, OSError):
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
                 if not can_retry or i == attempts - 1:
-                    raise
-                await asyncio.sleep(min(4.0, 0.3 * (2**i)))
+                    if isinstance(exc, TimeoutError) or "timeout" in type(exc).__name__.lower():
+                        raise SporkTimeoutError(f"Spork API request timed out: {exc}") from exc
+                    raise SporkTransportError(f"Spork API transport error: {exc}") from exc
+                await asyncio.sleep(min(4.0, 0.3 * (2**i) + random.uniform(0.0, 0.4)))
                 continue
-            if not can_retry or i == attempts - 1 or status not in (429, 502, 503):
+            if not can_retry or i == attempts - 1 or status not in (429, 502, 503, 504):
                 break
             retry_after = parse_retry_after(resp_headers.get("retry-after"))
             if status == 429 and retry_after is not None and retry_after > 30:
                 break
             jitter = random.uniform(0.0, 0.4)
-            delay = min(15.0, retry_after + jitter) if (retry_after is not None and retry_after > 0) else min(4.0, 0.3 * (2**i) + jitter)
+            delay = (retry_after + jitter) if (retry_after is not None and retry_after > 0) else min(4.0, 0.3 * (2**i) + jitter)
             await asyncio.sleep(delay)
 
         return status, resp_headers, body
@@ -158,15 +208,28 @@ class AsyncSporkClient:
         worker: Callable[[TItem], Awaitable[TOut]],
         *,
         concurrency: int = 8,
-    ) -> list[TOut]:
+        return_exceptions: bool = False,
+    ) -> list[Any]:
         item_list = list(items)
+        if not item_list:
+            return []
         sem = asyncio.Semaphore(max(1, int(concurrency)))
 
-        async def run_one(item: TItem) -> TOut:
+        async def run_one(item: TItem) -> Any:
             async with sem:
                 return await worker(item)
 
-        return list(await asyncio.gather(*(run_one(item) for item in item_list)))
+        tasks = [asyncio.create_task(run_one(item)) for item in item_list]
+        if return_exceptions:
+            return list(await asyncio.gather(*tasks, return_exceptions=True))
+        try:
+            return list(await asyncio.gather(*tasks))
+        except BaseException:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
     async def get_balance(self) -> GetBalanceResponse:
         return cast(GetBalanceResponse, await self._request_json("GET", Endpoints.BALANCE))
@@ -201,16 +264,18 @@ class AsyncSporkClient:
         return await self._request_binary("POST", Endpoints.BG_REMOVE, {**params, "response": "binary"}, idempotency_key=idempotency_key)
 
     async def remove_background_file(
-        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> RemoveBackgroundResponse:
-        ct, body = encode_multipart("image_file", file_bytes, filename, content_type, {**params, "response": "json"})
+        raw_bytes, name, mime = await asyncio.to_thread(resolve_file_input, file, filename, content_type)
+        ct, body = encode_multipart("image_file", raw_bytes, name, mime, {**params, "response": "json"})
         status, headers, raw = await self._execute("POST", Endpoints.BG_REMOVE, raw_body=body, content_type=ct, accept="application/json", idempotency_key=idempotency_key)
         return cast(RemoveBackgroundResponse, decode_json_response(status, headers, raw))
 
     async def remove_background_file_binary(
-        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> BinaryResult:
-        ct, body = encode_multipart("image_file", file_bytes, filename, content_type, {**params, "response": "binary"})
+        raw_bytes, name, mime = await asyncio.to_thread(resolve_file_input, file, filename, content_type)
+        ct, body = encode_multipart("image_file", raw_bytes, name, mime, {**params, "response": "binary"})
         status, headers, raw = await self._execute("POST", Endpoints.BG_REMOVE, raw_body=body, content_type=ct, accept="application/octet-stream, image/*", idempotency_key=idempotency_key)
         return decode_binary_response(status, headers, raw)
 
@@ -221,16 +286,18 @@ class AsyncSporkClient:
         return await self._request_binary("POST", Endpoints.IMAGE, {**params, "response": "binary"}, idempotency_key=idempotency_key)
 
     async def image_transform_file(
-        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> TransformImageResponse:
-        ct, body = encode_multipart("image_file", file_bytes, filename, content_type, {**params, "response": "json"})
+        raw_bytes, name, mime = await asyncio.to_thread(resolve_file_input, file, filename, content_type)
+        ct, body = encode_multipart("image_file", raw_bytes, name, mime, {**params, "response": "json"})
         status, headers, raw = await self._execute("POST", Endpoints.IMAGE, raw_body=body, content_type=ct, accept="application/json", idempotency_key=idempotency_key)
         return cast(TransformImageResponse, decode_json_response(status, headers, raw))
 
     async def image_transform_file_binary(
-        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> BinaryResult:
-        ct, body = encode_multipart("image_file", file_bytes, filename, content_type, {**params, "response": "binary"})
+        raw_bytes, name, mime = await asyncio.to_thread(resolve_file_input, file, filename, content_type)
+        ct, body = encode_multipart("image_file", raw_bytes, name, mime, {**params, "response": "binary"})
         status, headers, raw = await self._execute("POST", Endpoints.IMAGE, raw_body=body, content_type=ct, accept="application/octet-stream, image/*", idempotency_key=idempotency_key)
         return decode_binary_response(status, headers, raw)
 
@@ -267,16 +334,18 @@ class AsyncSporkClient:
         return decode_raw_text_response(status, headers, raw)
 
     async def transcribe_file(
-        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> TranscribeAudioResponse:
-        ct, body = encode_multipart("file", file_bytes, filename, content_type, {**params, "response": "json"})
+        raw_bytes, name, mime = await asyncio.to_thread(resolve_file_input, file, filename, content_type)
+        ct, body = encode_multipart("file", raw_bytes, name, mime, {**params, "response": "json"})
         status, headers, raw = await self._execute("POST", Endpoints.TRANSCRIBE, raw_body=body, content_type=ct, accept="application/json", idempotency_key=idempotency_key)
         return cast(TranscribeAudioResponse, decode_json_response(status, headers, raw))
 
     async def transcribe_file_raw(
-        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> RawTextResult:
-        ct, body = encode_multipart("file", file_bytes, filename, content_type, {**params, "response": "raw"})
+        raw_bytes, name, mime = await asyncio.to_thread(resolve_file_input, file, filename, content_type)
+        ct, body = encode_multipart("file", raw_bytes, name, mime, {**params, "response": "raw"})
         status, headers, raw = await self._execute(
             "POST", Endpoints.TRANSCRIBE, raw_body=body, content_type=ct, accept="text/plain, text/vtt, application/x-subrip", idempotency_key=idempotency_key
         )
