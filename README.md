@@ -1,5 +1,16 @@
 # spork-run
 
+[![CI](https://github.com/spork-run/spork-python/actions/workflows/ci.yml/badge.svg)](https://github.com/spork-run/spork-python/actions/workflows/ci.yml)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-2557d6.svg)](https://spork.run/sdk/python)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B%20%C2%B7%20py.typed-141413.svg)](https://spork.run/sdk/python)
+[![License: MIT](https://img.shields.io/badge/license-MIT-16a34a.svg)](./LICENSE)
+
+<p>
+  <a href="https://spork.run/sdk/python">
+    <img src="https://spork.run/og/sdk-python.png" alt="Spork Python SDK (spork-run)" width="720" />
+  </a>
+</p>
+
 Zero-dependency Python SDK (sync and `asyncio`) for the [Spork API](https://spork.run): **background removal**, **WebP/AVIF image resizing and upscaling**, **Whisper audio transcription (SRT/VTT)**, **HTML to PDF**, **website screenshots**, **URL to Markdown and JSON extraction**, and **FLUX.2 image generation** on one prepaid credit balance.
 
 No PyTorch, CUDA, ONNX, Playwright, ImageMagick, or FFmpeg required. Installs cleanly in `python:3.12-slim` containers for FastAPI, LangGraph, Django, and Celery workers.
