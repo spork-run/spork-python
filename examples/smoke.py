@@ -79,6 +79,39 @@ def main() -> None:
         assert purged["purged"] is True
         print("9. delete_job:", purged)
 
+        cutout = spork.remove_background_binary(
+            image_url="https://spork.run/samples/lamp.jpg",
+            store=False,
+        )
+        assert cutout.data[:4] == b"\x89PNG"
+        print("10. remove_background_binary:", len(cutout.data), cutout.job_id)
+
+        srt = spork.transcribe_raw(
+            audio_url="https://spork.run/samples/jfk-moon.mp3",
+            response_format="srt",
+        )
+        assert "-->" in srt.text
+        print("11. transcribe_raw (SRT):", len(srt.text), srt.job_id)
+
+        extracted = spork.url_to_json(
+            url="https://example.com",
+            schema={"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]},
+        )
+        assert isinstance(extracted["data"], dict)
+        print("12. url_to_json:", extracted["job_id"], extracted["data"])
+
+        if balance["tier"] != "free":
+            gen = spork.generate_image_binary(
+                prompt="minimalist yellow spork icon on white background",
+                model=FluxModel.KLEIN_4B,
+                aspect_ratio=AspectRatio.R_1_1,
+                store=False,
+            )
+            assert len(gen.data) > 500
+            print("13. generate_image_binary (FLUX.2):", len(gen.data), gen.job_id)
+        else:
+            print("13. generate_image_binary (FLUX.2): skipped on tier=free")
+
     print("ALL LIVE SMOKE CHECKS PASSED")
 
 
