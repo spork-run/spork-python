@@ -93,22 +93,37 @@ class TestSporkClient(unittest.TestCase):
         def fake_open(req, timeout):
             nonlocal calls
             calls += 1
+            if calls == 1:
+                return 503, {}, json.dumps({"error": "service_unavailable", "message": "Busy"}).encode()
             return 402, {}, json.dumps({"error": "insufficient_credits", "message": "Top up"}).encode()
 
         client = SporkClient("spork_live_123", max_retries=2, opener=fake_open)
-        with self.assertRaises(SporkApiError) as ctx:
+        with self.assertRaises(SporkApiError) as ctx503:
             client.html_to_pdf(html="<h1>Hi</h1>")
         self.assertEqual(calls, 1)
-        self.assertTrue(ctx.exception.is_insufficient_credits)
-        self.assertFalse(ctx.exception.is_retryable)
+        self.assertEqual(ctx503.exception.status, 503)
+        self.assertTrue(ctx503.exception.is_retryable)
+        self.assertFalse(ctx503.exception.is_insufficient_credits)
 
-    def test_06_handles_html_502_error_page(self) -> None:
+        with self.assertRaises(SporkApiError) as ctx402:
+            client.html_to_pdf(html="<h1>Hi</h1>")
+        self.assertEqual(calls, 2)
+        self.assertTrue(ctx402.exception.is_insufficient_credits)
+        self.assertFalse(ctx402.exception.is_retryable)
+
+    def test_06_handles_html_502_and_non_json_200(self) -> None:
         client = SporkClient("spork_live_123", max_retries=0, opener=lambda req, t: (502, {"content-type": "text/html"}, b"<html>502</html>"))
         with self.assertRaises(SporkApiError) as ctx:
             client.get_balance()
         self.assertEqual(ctx.exception.status, 502)
         self.assertEqual(ctx.exception.code, "http_502")
         self.assertTrue(ctx.exception.is_retryable)
+
+        client200 = SporkClient("spork_live_123", max_retries=0, opener=lambda req, t: (200, {"content-type": "text/html"}, b"<html>not json</html>"))
+        with self.assertRaises(SporkApiError) as ctx2:
+            client200.get_balance()
+        self.assertEqual(ctx2.exception.status, 200)
+        self.assertEqual(ctx2.exception.code, "invalid_response")
 
     def test_07_multipart_file_uploads(self) -> None:
         seen: list[tuple[str, str, bytes]] = []
@@ -179,7 +194,19 @@ class TestSporkClient(unittest.TestCase):
             self.assertEqual([r["url"] for r in out], urls)
             self.assertLessEqual(max_seen, 2)
 
+            async def failing(n: int) -> int:
+                if n == 2:
+                    raise RuntimeError("boom")
+                return n
+
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                await client.batch([1, 2, 3], failing, concurrency=2)
+
         asyncio.run(run())
+
+        sync_client = SporkClient("spork_live_123", opener=lambda req, t: (200, {}, b"{}"))
+        with self.assertRaisesRegex(RuntimeError, "sync_boom"):
+            sync_client.batch([1, 2, 3], lambda n: (_ for _ in ()).throw(RuntimeError("sync_boom")) if n == 2 else n, concurrency=2)
 
     def test_11_webhook_signature_rotated_utf8_and_fuzz(self) -> None:
         secret = "whsec_secret_123"
@@ -189,9 +216,11 @@ class TestSporkClient(unittest.TestCase):
         old = "a" * 64
 
         self.assertTrue(verify_webhook_signature(body, f"t={now},v1={sig}", secret, now_sec=now + 300))
+        self.assertTrue(verify_webhook_signature(body, f"t={now},v1={sig}", secret, now_sec=now - 300))
+        self.assertTrue(verify_webhook_signature(body, f"t={now},v1={sig.upper()}", secret, now_sec=now))
         self.assertTrue(verify_webhook_signature(body, f"t={now},v1={old},v1={sig}", secret, now_sec=now))
         self.assertFalse(verify_webhook_signature(body, f"t={now},v1={sig}", secret, now_sec=now + 301))
-        self.assertFalse(verify_webhook_signature(body, f"t={now + 301},v1={sig}", secret, now_sec=now))
+        self.assertFalse(verify_webhook_signature(body, f"t={now},v1={sig}", secret, now_sec=now - 301))
         many = ",".join(f"v1={old}" for _ in range(5))
         self.assertFalse(verify_webhook_signature(body, f"t={now},{many},v1={sig}", secret, now_sec=now))
         for _ in range(200):
