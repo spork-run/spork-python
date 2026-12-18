@@ -1,6 +1,7 @@
 # spork-run
 
 [![CI](https://github.com/spork-run/spork-python/actions/workflows/ci.yml/badge.svg)](https://github.com/spork-run/spork-python/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/spork-run?color=2557d6)](https://pypi.org/project/spork-run/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-2557d6.svg)](https://spork.run/sdk/python)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B%20%C2%B7%20py.typed-141413.svg)](https://spork.run/sdk/python)
 [![License: MIT](https://img.shields.io/badge/license-MIT-16a34a.svg)](./LICENSE)
@@ -28,6 +29,8 @@ pip install spork-run
 # or with uv:
 uv add spork-run
 ```
+
+Published on [PyPI](https://pypi.org/project/spork-run/) · Full docs at [spork.run/sdk/python](https://spork.run/sdk/python)
 
 ## Quickstart (Sync)
 
