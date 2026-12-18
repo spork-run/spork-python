@@ -22,6 +22,18 @@ class SporkApiError(Exception):
         self.details = details or {}
         self.retry_after_seconds = retry_after_seconds
 
+    @property
+    def is_retryable(self) -> bool:
+        return self.status in (429, 502, 503, 504)
+
+    @property
+    def is_rate_limited(self) -> bool:
+        return self.status == 429
+
+    @property
+    def is_insufficient_credits(self) -> bool:
+        return self.status == 402
+
 
 @dataclass(frozen=True)
 class BinaryResult:
@@ -30,3 +42,11 @@ class BinaryResult:
     job_id: str | None
     credits_charged: int
     result_url: str | None
+
+
+@dataclass(frozen=True)
+class RawTextResult:
+    text: str
+    content_type: str
+    job_id: str | None
+    credits_charged: int

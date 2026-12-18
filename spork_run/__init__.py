@@ -21,7 +21,7 @@ from .constants import (
     WaitUntil,
     WatermarkPosition,
 )
-from .errors import BinaryResult, SporkApiError
+from .errors import BinaryResult, RawTextResult, SporkApiError
 from .webhook import verify_webhook_signature
 
 __all__ = [
@@ -39,6 +39,7 @@ __all__ = [
     "JobStatus",
     "MarkdownSource",
     "MediaType",
+    "RawTextResult",
     "ScreenshotType",
     "SporkApiError",
     "SporkClient",

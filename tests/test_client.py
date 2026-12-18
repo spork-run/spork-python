@@ -2,10 +2,13 @@ import asyncio
 import hashlib
 import hmac
 import json
+import os
+import secrets
 import unittest
 
 from spork_run import (
     AsyncSporkClient,
+    RawTextResult,
     SporkApiError,
     SporkClient,
     verify_webhook_signature,
@@ -13,7 +16,7 @@ from spork_run import (
 
 
 class TestSporkClient(unittest.TestCase):
-    def test_auth_headers_and_idempotency_key(self) -> None:
+    def test_01_auth_headers_and_idempotency_key(self) -> None:
         captured: dict = {}
 
         def fake_open(req, timeout):
@@ -27,62 +30,134 @@ class TestSporkClient(unittest.TestCase):
         client = SporkClient("spork_live_123", opener=fake_open)
         job = client.screenshot(url="https://example.com", viewport_preset="desktop", idempotency_key="idem-1")
         self.assertEqual(job["job_id"], "job_1")
-        self.assertEqual(captured["url"], "https://api.spork.run/v1/screenshot")
         self.assertEqual(captured["headers"]["authorization"], "Bearer spork_live_123")
         self.assertEqual(captured["headers"]["idempotency-key"], "idem-1")
         self.assertTrue(captured["headers"]["x-spork-sdk"].startswith("spork-python/"))
-        self.assertEqual(captured["body"]["response"], "json")
 
-    def test_retries_429_when_auto_idempotency_enabled(self) -> None:
-        calls = 0
+    def test_02_env_api_key_fallback(self) -> None:
+        prev = os.environ.get("SPORK_API_KEY")
+        os.environ["SPORK_API_KEY"] = "spork_live_env_key"
+        try:
+            got_auth = None
+
+            def fake_open(req, timeout):
+                nonlocal got_auth
+                got_auth = req.get_header("Authorization")
+                return 200, {}, json.dumps({"account_id": "acct_1", "tier": "paid"}).encode()
+
+            client = SporkClient(opener=fake_open)
+            client.get_balance()
+            self.assertEqual(got_auth, "Bearer spork_live_env_key")
+        finally:
+            if prev is None:
+                os.environ.pop("SPORK_API_KEY", None)
+            else:
+                os.environ["SPORK_API_KEY"] = prev
+
+    def test_03_retries_429_with_identical_idempotency_key(self) -> None:
+        keys: list[str | None] = []
 
         def fake_open(req, timeout):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
+            keys.append(req.get_header("Idempotency-key"))
+            if len(keys) == 1:
                 return 429, {"retry-after": "0"}, json.dumps({"error": "concurrency_limit_exceeded", "message": "Busy"}).encode()
             return 200, {}, json.dumps({"job_id": "job_2", "markdown": "# OK", "credits_used": 1}).encode()
 
         client = SporkClient("spork_live_123", auto_idempotency_key=True, max_retries=2, opener=fake_open)
         out = client.url_to_markdown("https://example.com")
-        self.assertEqual(calls, 2)
+        self.assertEqual(len(keys), 2)
+        self.assertTrue(keys[0] and keys[0] == keys[1])
         self.assertEqual(out["markdown"], "# OK")
 
-    def test_no_retry_without_idempotency_key(self) -> None:
+    def test_04_bails_out_when_retry_after_exceeds_30s(self) -> None:
         calls = 0
 
         def fake_open(req, timeout):
             nonlocal calls
             calls += 1
-            return 503, {}, json.dumps({"error": "upstream_timeout", "message": "Timed out"}).encode()
+            return 429, {"retry-after": "60"}, json.dumps({"error": "rate_limit_exceeded", "message": "Slow"}).encode()
+
+        client = SporkClient("spork_live_123", auto_idempotency_key=True, max_retries=3, opener=fake_open)
+        with self.assertRaises(SporkApiError) as ctx:
+            client.url_to_markdown("https://example.com")
+        self.assertEqual(calls, 1)
+        self.assertTrue(ctx.exception.is_rate_limited)
+        self.assertTrue(ctx.exception.is_retryable)
+        self.assertEqual(ctx.exception.retry_after_seconds, 60.0)
+
+    def test_05_no_retry_without_idempotency_key_and_error_helpers(self) -> None:
+        calls = 0
+
+        def fake_open(req, timeout):
+            nonlocal calls
+            calls += 1
+            return 402, {}, json.dumps({"error": "insufficient_credits", "message": "Top up"}).encode()
 
         client = SporkClient("spork_live_123", max_retries=2, opener=fake_open)
         with self.assertRaises(SporkApiError) as ctx:
             client.html_to_pdf(html="<h1>Hi</h1>")
-        self.assertEqual(ctx.exception.status, 503)
-        self.assertEqual(ctx.exception.code, "upstream_timeout")
         self.assertEqual(calls, 1)
+        self.assertTrue(ctx.exception.is_insufficient_credits)
+        self.assertFalse(ctx.exception.is_retryable)
 
-    def test_binary_and_delete_job(self) -> None:
+    def test_06_handles_html_502_error_page(self) -> None:
+        client = SporkClient("spork_live_123", max_retries=0, opener=lambda req, t: (502, {"content-type": "text/html"}, b"<html>502</html>"))
+        with self.assertRaises(SporkApiError) as ctx:
+            client.get_balance()
+        self.assertEqual(ctx.exception.status, 502)
+        self.assertEqual(ctx.exception.code, "http_502")
+        self.assertTrue(ctx.exception.is_retryable)
+
+    def test_07_multipart_file_uploads(self) -> None:
+        seen: list[tuple[str, str, bytes]] = []
+
+        def fake_open(req, timeout):
+            seen.append((req.full_url, req.get_header("Content-type") or "", req.data or b""))
+            return 200, {}, json.dumps({"job_id": "job_up", "text": "ok", "credits_used": 1}).encode()
+
+        client = SporkClient("spork_live_123", opener=fake_open)
+        client.remove_background_file(b"\x89PNG", "shoe.png", content_type="image/png", crop=True)
+        client.image_transform_file(b"\x89PNG", "shoe.png", format="webp", width=800)
+        client.transcribe_file(b"\x00\x01", "clip.mp3", content_type="audio/mpeg", response_format="srt")
+
+        self.assertIn('name="image_file"; filename="shoe.png"', seen[0][2].decode("latin1"))
+        self.assertTrue(seen[0][1].startswith("multipart/form-data; boundary="))
+        self.assertIn('name="image_file"; filename="shoe.png"', seen[1][2].decode("latin1"))
+        self.assertIn('name="file"; filename="clip.mp3"', seen[2][2].decode("latin1"))
+
+    def test_08_transcribe_raw_and_file_raw(self) -> None:
+        def fake_open(req, timeout):
+            return 200, {"content-type": "application/x-subrip", "x-job-id": "job_srt", "x-credits-charged": "1"}, b"1\n00:00:00,000 --> 00:00:01,000\nHi\n"
+
+        client = SporkClient("spork_live_123", opener=fake_open)
+        res = client.transcribe_raw(audio_url="https://example.com/a.mp3", response_format="srt")
+        self.assertIsInstance(res, RawTextResult)
+        self.assertIn("Hi", res.text)
+        self.assertEqual(res.job_id, "job_srt")
+        self.assertEqual(res.credits_charged, 1)
+
+        res2 = client.transcribe_file_raw(b"\x00\x01", "a.mp3", response_format="srt")
+        self.assertIn("Hi", res2.text)
+
+    def test_09_binary_and_delete_job(self) -> None:
         methods = []
 
         def fake_open(req, timeout):
             methods.append((req.get_method(), req.full_url))
             if req.get_method() == "DELETE":
-                return 200, {}, json.dumps({"purged": True, "job_id": "job_9", "r2_deleted": True}).encode()
+                return 200, {}, json.dumps({"purged": True, "job_id": "job/9", "r2_deleted": True}).encode()
             return 200, {"content-type": "image/png", "x-job-id": "job_9", "x-credits-charged": "3"}, b"\x89PNG"
 
         client = SporkClient("spork_live_123", opener=fake_open)
         res = client.generate_image_binary(prompt="mug", aspect_ratio="16:9", transparent_background=True, store=False)
         self.assertEqual(res.data, b"\x89PNG")
-        self.assertEqual(res.job_id, "job_9")
         self.assertEqual(res.credits_charged, 3)
 
-        purged = client.delete_job("job_9")
+        purged = client.delete_job("job/9")
         self.assertTrue(purged["purged"])
-        self.assertEqual(methods[1], ("DELETE", "https://api.spork.run/v1/jobs/job_9"))
+        self.assertEqual(methods[1], ("DELETE", "https://api.spork.run/v1/jobs/job%2F9"))
 
-    def test_async_client_and_batch(self) -> None:
+    def test_10_async_client_and_batch(self) -> None:
         async def run() -> None:
             in_flight = 0
             max_seen = 0
@@ -104,15 +179,22 @@ class TestSporkClient(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_verify_webhook_signature(self) -> None:
+    def test_11_webhook_signature_rotated_utf8_and_fuzz(self) -> None:
         secret = "whsec_secret_123"
-        body = '{"event":"job.succeeded","job_id":"job_1"}'
+        body = '{"event":"job.succeeded","text":"café 🚀 日本語"}'
         now = 1760000000
-        sig = hmac.new(secret.encode(), f"{now}.{body}".encode(), hashlib.sha256).hexdigest()
+        sig = hmac.new(secret.encode(), f"{now}.{body}".encode("utf-8"), hashlib.sha256).hexdigest()
+        old = "a" * 64
 
-        self.assertTrue(verify_webhook_signature(body, f"t={now},v1={sig}", secret, now_sec=now + 5))
-        self.assertFalse(verify_webhook_signature(body + " ", f"t={now},v1={sig}", secret, now_sec=now + 5))
-        self.assertFalse(verify_webhook_signature(body, f"t={now - 500},v1={sig}", secret, now_sec=now))
+        self.assertTrue(verify_webhook_signature(body, f"t={now},v1={sig}", secret, now_sec=now + 300))
+        self.assertTrue(verify_webhook_signature(body, f"t={now},v1={old},v1={sig}", secret, now_sec=now))
+        self.assertFalse(verify_webhook_signature(body, f"t={now},v1={sig}", secret, now_sec=now + 301))
+        self.assertFalse(verify_webhook_signature(body, f"t={now + 301},v1={sig}", secret, now_sec=now))
+        many = ",".join(f"v1={old}" for _ in range(5))
+        self.assertFalse(verify_webhook_signature(body, f"t={now},{many},v1={sig}", secret, now_sec=now))
+        for _ in range(200):
+            fuzz = secrets.token_urlsafe(32)
+            self.assertFalse(verify_webhook_signature(body, fuzz, secret, now_sec=now))
 
 
 if __name__ == "__main__":

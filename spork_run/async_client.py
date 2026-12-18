@@ -13,10 +13,12 @@ from .client import (
     build_jobs_path,
     decode_binary_response,
     decode_json_response,
+    decode_raw_text_response,
+    encode_multipart,
     parse_retry_after,
 )
 from .constants import DEFAULT_BASE_URL, Endpoints
-from .errors import BinaryResult
+from .errors import BinaryResult, RawTextResult
 from .types import (
     BillingPacksResponse,
     EstimateCostResponse,
@@ -50,7 +52,7 @@ AsyncTransport = Callable[
 class AsyncSporkClient:
     def __init__(
         self,
-        api_key: str,
+        api_key: str | None = None,
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = 60.0,
         max_retries: int = 2,
@@ -72,6 +74,8 @@ class AsyncSporkClient:
         path: str,
         payload: dict[str, Any] | None = None,
         *,
+        raw_body: bytes | None = None,
+        content_type: str | None = None,
         accept: str = "application/json",
         idempotency_key: str | None = None,
     ) -> tuple[int, dict[str, str], bytes]:
@@ -81,6 +85,8 @@ class AsyncSporkClient:
                 method,
                 path,
                 payload,
+                raw_body=raw_body,
+                content_type=content_type,
                 accept=accept,
                 idempotency_key=idempotency_key,
             )
@@ -95,8 +101,11 @@ class AsyncSporkClient:
             "User-Agent": SDK_HEADER,
             "X-Spork-SDK": SDK_HEADER,
         }
-        data: bytes | None = None
-        if payload is not None:
+        data: bytes | None = raw_body
+        if data is not None:
+            if content_type:
+                headers["Content-Type"] = content_type
+        elif payload is not None:
             headers["Content-Type"] = "application/json"
             data = json.dumps(payload).encode("utf-8")
         if idempotency_key:
@@ -191,11 +200,39 @@ class AsyncSporkClient:
     async def remove_background_binary(self, *, idempotency_key: str | None = None, **params: Any) -> BinaryResult:
         return await self._request_binary("POST", Endpoints.BG_REMOVE, {**params, "response": "binary"}, idempotency_key=idempotency_key)
 
+    async def remove_background_file(
+        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+    ) -> RemoveBackgroundResponse:
+        ct, body = encode_multipart("image_file", file_bytes, filename, content_type, {**params, "response": "json"})
+        status, headers, raw = await self._execute("POST", Endpoints.BG_REMOVE, raw_body=body, content_type=ct, accept="application/json", idempotency_key=idempotency_key)
+        return cast(RemoveBackgroundResponse, decode_json_response(status, headers, raw))
+
+    async def remove_background_file_binary(
+        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+    ) -> BinaryResult:
+        ct, body = encode_multipart("image_file", file_bytes, filename, content_type, {**params, "response": "binary"})
+        status, headers, raw = await self._execute("POST", Endpoints.BG_REMOVE, raw_body=body, content_type=ct, accept="application/octet-stream, image/*", idempotency_key=idempotency_key)
+        return decode_binary_response(status, headers, raw)
+
     async def image_transform(self, *, idempotency_key: str | None = None, **params: Any) -> TransformImageResponse:
         return cast(TransformImageResponse, await self._request_json("POST", Endpoints.IMAGE, {**params, "response": "json"}, idempotency_key=idempotency_key))
 
     async def image_transform_binary(self, *, idempotency_key: str | None = None, **params: Any) -> BinaryResult:
         return await self._request_binary("POST", Endpoints.IMAGE, {**params, "response": "binary"}, idempotency_key=idempotency_key)
+
+    async def image_transform_file(
+        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+    ) -> TransformImageResponse:
+        ct, body = encode_multipart("image_file", file_bytes, filename, content_type, {**params, "response": "json"})
+        status, headers, raw = await self._execute("POST", Endpoints.IMAGE, raw_body=body, content_type=ct, accept="application/json", idempotency_key=idempotency_key)
+        return cast(TransformImageResponse, decode_json_response(status, headers, raw))
+
+    async def image_transform_file_binary(
+        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+    ) -> BinaryResult:
+        ct, body = encode_multipart("image_file", file_bytes, filename, content_type, {**params, "response": "binary"})
+        status, headers, raw = await self._execute("POST", Endpoints.IMAGE, raw_body=body, content_type=ct, accept="application/octet-stream, image/*", idempotency_key=idempotency_key)
+        return decode_binary_response(status, headers, raw)
 
     async def html_to_pdf(self, *, idempotency_key: str | None = None, **params: Any) -> HtmlToPdfResponse:
         return cast(HtmlToPdfResponse, await self._request_json("POST", Endpoints.PDF, {**params, "response": "json"}, idempotency_key=idempotency_key))
@@ -221,7 +258,29 @@ class AsyncSporkClient:
         return cast(UrlToJsonResponse, await self._request_json("POST", Endpoints.EXTRACT, params, idempotency_key=idempotency_key))
 
     async def transcribe(self, *, idempotency_key: str | None = None, **params: Any) -> TranscribeAudioResponse:
-        return cast(TranscribeAudioResponse, await self._request_json("POST", Endpoints.TRANSCRIBE, params, idempotency_key=idempotency_key))
+        return cast(TranscribeAudioResponse, await self._request_json("POST", Endpoints.TRANSCRIBE, {**params, "response": "json"}, idempotency_key=idempotency_key))
+
+    async def transcribe_raw(self, *, idempotency_key: str | None = None, **params: Any) -> RawTextResult:
+        status, headers, raw = await self._execute(
+            "POST", Endpoints.TRANSCRIBE, {**params, "response": "raw"}, accept="text/plain, text/vtt, application/x-subrip", idempotency_key=idempotency_key
+        )
+        return decode_raw_text_response(status, headers, raw)
+
+    async def transcribe_file(
+        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+    ) -> TranscribeAudioResponse:
+        ct, body = encode_multipart("file", file_bytes, filename, content_type, {**params, "response": "json"})
+        status, headers, raw = await self._execute("POST", Endpoints.TRANSCRIBE, raw_body=body, content_type=ct, accept="application/json", idempotency_key=idempotency_key)
+        return cast(TranscribeAudioResponse, decode_json_response(status, headers, raw))
+
+    async def transcribe_file_raw(
+        self, file_bytes: bytes, filename: str, *, content_type: str = "application/octet-stream", idempotency_key: str | None = None, **params: Any
+    ) -> RawTextResult:
+        ct, body = encode_multipart("file", file_bytes, filename, content_type, {**params, "response": "raw"})
+        status, headers, raw = await self._execute(
+            "POST", Endpoints.TRANSCRIBE, raw_body=body, content_type=ct, accept="text/plain, text/vtt, application/x-subrip", idempotency_key=idempotency_key
+        )
+        return decode_raw_text_response(status, headers, raw)
 
     async def generate_image(self, *, idempotency_key: str | None = None, **params: Any) -> GenerateImageResponse:
         return cast(GenerateImageResponse, await self._request_json("POST", Endpoints.IMAGE_GENERATE, {**params, "response": "json"}, idempotency_key=idempotency_key))
