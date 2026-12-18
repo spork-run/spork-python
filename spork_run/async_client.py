@@ -1,0 +1,242 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+import urllib.parse
+from typing import Any, Awaitable, Callable, Iterable, Sequence, TypeVar, cast
+
+from .client import (
+    IDEMPOTENT_TOOL_PATHS,
+    SDK_HEADER,
+    SporkClient,
+    build_jobs_path,
+    decode_binary_response,
+    decode_json_response,
+    parse_retry_after,
+)
+from .constants import DEFAULT_BASE_URL, Endpoints
+from .errors import BinaryResult
+from .types import (
+    BillingPacksResponse,
+    EstimateCostResponse,
+    GenerateImageResponse,
+    GetBalanceResponse,
+    GetJobResponse,
+    HtmlToPdfResponse,
+    ListJobsResponse,
+    ListWebhookDeliveriesResponse,
+    PurgeJobResponse,
+    RemoveBackgroundResponse,
+    RotateWebhookSecretResponse,
+    ScreenshotWebsiteResponse,
+    TestWebhookResponse,
+    TranscribeAudioResponse,
+    TransformImageResponse,
+    UrlToJsonResponse,
+    UrlToMarkdownResponse,
+    UsageResponse,
+    WebhookSecretResponse,
+)
+
+TItem = TypeVar("TItem")
+TOut = TypeVar("TOut")
+AsyncTransport = Callable[
+    [str, str, dict[str, str], bytes | None, float],
+    Awaitable[tuple[int, dict[str, str], bytes]],
+]
+
+
+class AsyncSporkClient:
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = DEFAULT_BASE_URL,
+        timeout: float = 60.0,
+        max_retries: int = 2,
+        auto_idempotency_key: bool = False,
+        transport: AsyncTransport | None = None,
+    ) -> None:
+        self._sync = SporkClient(
+            api_key=api_key,
+            base_url=base_url,
+            timeout=timeout,
+            max_retries=max_retries,
+            auto_idempotency_key=auto_idempotency_key,
+        )
+        self._transport = transport
+
+    async def _execute(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        accept: str = "application/json",
+        idempotency_key: str | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        if self._transport is None:
+            return await asyncio.to_thread(
+                self._sync._execute,
+                method,
+                path,
+                payload,
+                accept=accept,
+                idempotency_key=idempotency_key,
+            )
+
+        clean_path = path.split("?", 1)[0]
+        if not idempotency_key and self._sync._auto_idempotency_key and method == "POST" and clean_path in IDEMPOTENT_TOOL_PATHS:
+            idempotency_key = SporkClient.new_idempotency_key()
+
+        headers = {
+            "Authorization": f"Bearer {self._sync._api_key}",
+            "Accept": accept,
+            "User-Agent": SDK_HEADER,
+            "X-Spork-SDK": SDK_HEADER,
+        }
+        data: bytes | None = None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(payload).encode("utf-8")
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
+
+        can_retry = method == "GET" or (bool(idempotency_key) and clean_path in IDEMPOTENT_TOOL_PATHS)
+        attempts = (1 + self._sync._max_retries) if can_retry else 1
+        url = f"{self._sync._base_url}{path}"
+
+        status = 0
+        resp_headers: dict[str, str] = {}
+        body = b""
+        for i in range(attempts):
+            try:
+                status, raw_headers, body = await self._transport(method, url, headers, data, self._sync._timeout)
+                resp_headers = {k.lower(): v for k, v in raw_headers.items()}
+            except (TimeoutError, OSError):
+                if not can_retry or i == attempts - 1:
+                    raise
+                await asyncio.sleep(min(4.0, 0.3 * (2**i)))
+                continue
+            if not can_retry or i == attempts - 1 or status not in (429, 502, 503):
+                break
+            retry_after = parse_retry_after(resp_headers.get("retry-after"))
+            if status == 429 and retry_after is not None and retry_after > 30:
+                break
+            jitter = random.uniform(0.0, 0.4)
+            delay = min(15.0, retry_after + jitter) if (retry_after is not None and retry_after > 0) else min(4.0, 0.3 * (2**i) + jitter)
+            await asyncio.sleep(delay)
+
+        return status, resp_headers, body
+
+    async def _request_json(
+        self, method: str, path: str, payload: dict[str, Any] | None = None, *, idempotency_key: str | None = None
+    ) -> dict[str, Any]:
+        status, headers, body = await self._execute(method, path, payload, accept="application/json", idempotency_key=idempotency_key)
+        return decode_json_response(status, headers, body)
+
+    async def _request_binary(
+        self, method: str, path: str, payload: dict[str, Any] | None = None, *, idempotency_key: str | None = None
+    ) -> BinaryResult:
+        status, headers, body = await self._execute(
+            method, path, payload, accept="application/octet-stream, image/*, application/pdf", idempotency_key=idempotency_key
+        )
+        return decode_binary_response(status, headers, body)
+
+    async def batch(
+        self,
+        items: Sequence[TItem] | Iterable[TItem],
+        worker: Callable[[TItem], Awaitable[TOut]],
+        *,
+        concurrency: int = 8,
+    ) -> list[TOut]:
+        item_list = list(items)
+        sem = asyncio.Semaphore(max(1, int(concurrency)))
+
+        async def run_one(item: TItem) -> TOut:
+            async with sem:
+                return await worker(item)
+
+        return list(await asyncio.gather(*(run_one(item) for item in item_list)))
+
+    async def get_balance(self) -> GetBalanceResponse:
+        return cast(GetBalanceResponse, await self._request_json("GET", Endpoints.BALANCE))
+
+    async def estimate_cost(self, **params: Any) -> EstimateCostResponse:
+        return cast(EstimateCostResponse, await self._request_json("POST", Endpoints.ESTIMATE, params))
+
+    async def list_jobs(
+        self, limit: int = 25, *, tool: str | None = None, status: str | None = None, cursor: str | None = None
+    ) -> ListJobsResponse:
+        return cast(ListJobsResponse, await self._request_json("GET", build_jobs_path(limit=limit, tool=tool, status=status, cursor=cursor)))
+
+    async def get_job(self, job_id: str) -> GetJobResponse:
+        return cast(GetJobResponse, await self._request_json("GET", f"{Endpoints.JOBS}/{urllib.parse.quote(job_id, safe='')}"))
+
+    async def delete_job(self, job_id: str) -> PurgeJobResponse:
+        return cast(PurgeJobResponse, await self._request_json("DELETE", f"{Endpoints.JOBS}/{urllib.parse.quote(job_id, safe='')}"))
+
+    async def download_job(self, job_id: str) -> BinaryResult:
+        return await self._request_binary("GET", f"{Endpoints.JOBS}/{urllib.parse.quote(job_id, safe='')}/download")
+
+    async def get_usage(self, days: int = 30) -> UsageResponse:
+        return cast(UsageResponse, await self._request_json("GET", f"{Endpoints.USAGE}?days={max(1, min(30, int(days)))}"))
+
+    async def get_billing_packs(self) -> BillingPacksResponse:
+        return cast(BillingPacksResponse, await self._request_json("GET", Endpoints.BILLING_PACKS))
+
+    async def remove_background(self, *, idempotency_key: str | None = None, **params: Any) -> RemoveBackgroundResponse:
+        return cast(RemoveBackgroundResponse, await self._request_json("POST", Endpoints.BG_REMOVE, {**params, "response": "json"}, idempotency_key=idempotency_key))
+
+    async def remove_background_binary(self, *, idempotency_key: str | None = None, **params: Any) -> BinaryResult:
+        return await self._request_binary("POST", Endpoints.BG_REMOVE, {**params, "response": "binary"}, idempotency_key=idempotency_key)
+
+    async def image_transform(self, *, idempotency_key: str | None = None, **params: Any) -> TransformImageResponse:
+        return cast(TransformImageResponse, await self._request_json("POST", Endpoints.IMAGE, {**params, "response": "json"}, idempotency_key=idempotency_key))
+
+    async def image_transform_binary(self, *, idempotency_key: str | None = None, **params: Any) -> BinaryResult:
+        return await self._request_binary("POST", Endpoints.IMAGE, {**params, "response": "binary"}, idempotency_key=idempotency_key)
+
+    async def html_to_pdf(self, *, idempotency_key: str | None = None, **params: Any) -> HtmlToPdfResponse:
+        return cast(HtmlToPdfResponse, await self._request_json("POST", Endpoints.PDF, {**params, "response": "json"}, idempotency_key=idempotency_key))
+
+    async def html_to_pdf_binary(self, *, idempotency_key: str | None = None, **params: Any) -> BinaryResult:
+        return await self._request_binary("POST", Endpoints.PDF, {**params, "response": "binary"}, idempotency_key=idempotency_key)
+
+    async def screenshot(self, *, idempotency_key: str | None = None, **params: Any) -> ScreenshotWebsiteResponse:
+        return cast(ScreenshotWebsiteResponse, await self._request_json("POST", Endpoints.SCREENSHOT, {**params, "response": "json"}, idempotency_key=idempotency_key))
+
+    async def screenshot_binary(self, *, idempotency_key: str | None = None, **params: Any) -> BinaryResult:
+        return await self._request_binary("POST", Endpoints.SCREENSHOT, {**params, "response": "binary"}, idempotency_key=idempotency_key)
+
+    async def url_to_markdown(
+        self, url: str, *, webhook_url: str | None = None, idempotency_key: str | None = None, **params: Any
+    ) -> UrlToMarkdownResponse:
+        payload: dict[str, Any] = {"url": url, **params}
+        if webhook_url:
+            payload["webhook_url"] = webhook_url
+        return cast(UrlToMarkdownResponse, await self._request_json("POST", Endpoints.MARKDOWN, payload, idempotency_key=idempotency_key))
+
+    async def url_to_json(self, *, idempotency_key: str | None = None, **params: Any) -> UrlToJsonResponse:
+        return cast(UrlToJsonResponse, await self._request_json("POST", Endpoints.EXTRACT, params, idempotency_key=idempotency_key))
+
+    async def transcribe(self, *, idempotency_key: str | None = None, **params: Any) -> TranscribeAudioResponse:
+        return cast(TranscribeAudioResponse, await self._request_json("POST", Endpoints.TRANSCRIBE, params, idempotency_key=idempotency_key))
+
+    async def generate_image(self, *, idempotency_key: str | None = None, **params: Any) -> GenerateImageResponse:
+        return cast(GenerateImageResponse, await self._request_json("POST", Endpoints.IMAGE_GENERATE, {**params, "response": "json"}, idempotency_key=idempotency_key))
+
+    async def generate_image_binary(self, *, idempotency_key: str | None = None, **params: Any) -> BinaryResult:
+        return await self._request_binary("POST", Endpoints.IMAGE_GENERATE, {**params, "response": "binary"}, idempotency_key=idempotency_key)
+
+    async def get_webhook_secret(self) -> WebhookSecretResponse:
+        return cast(WebhookSecretResponse, await self._request_json("GET", Endpoints.WEBHOOK_SECRET))
+
+    async def rotate_webhook_secret(self) -> RotateWebhookSecretResponse:
+        return cast(RotateWebhookSecretResponse, await self._request_json("POST", Endpoints.WEBHOOK_SECRET_ROTATE, {}))
+
+    async def test_webhook(self, webhook_url: str) -> TestWebhookResponse:
+        return cast(TestWebhookResponse, await self._request_json("POST", Endpoints.WEBHOOK_TEST, {"webhook_url": webhook_url}))
+
+    async def list_webhook_deliveries(self, limit: int = 25) -> ListWebhookDeliveriesResponse:
+        return cast(ListWebhookDeliveriesResponse, await self._request_json("GET", f"{Endpoints.WEBHOOK_DELIVERIES}?limit={max(1, min(100, int(limit)))}"))

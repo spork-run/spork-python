@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "spork-run"
 version = "0.1.0"
-description = "Official zero-dependency Python SDK for Spork API: 8 web, document, image, audio, and FLUX.2 generation tools on one prepaid credit balance."
+description = "Zero-dependency Python SDK (sync and asyncio) for the Spork API."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-authors = [{ name = "Spork (Family Media LLC)", email = "support@spork.run" }]
-keywords = ["spork", "spork-run", "screenshot", "html-to-pdf", "markdown", "background-removal", "whisper", "flux", "ai-agents"]
+authors = [{ name = "Spork (Family Media LLC)", email = "dev@spork.run" }]
+keywords = ["spork", "spork-run", "screenshot", "html-to-pdf", "markdown", "background-removal", "whisper", "flux"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",

@@ -1,0 +1,754 @@
+{
+  "api_version": "0.8.0",
+  "openapi_version": "3.1.0",
+  "schema_hash": "fcf704e4e868c5a609daa54eb5f951aa7b9ce860720dbe0281ed8026a47fbb41",
+  "endpoints": {
+    "BALANCE": "/v1/balance",
+    "ESTIMATE": "/v1/estimate",
+    "JOBS": "/v1/jobs",
+    "USAGE": "/v1/usage",
+    "BILLING_PACKS": "/v1/billing/packs",
+    "BG_REMOVE": "/v1/bg-remove",
+    "IMAGE": "/v1/image",
+    "PDF": "/v1/pdf",
+    "SCREENSHOT": "/v1/screenshot",
+    "MARKDOWN": "/v1/markdown",
+    "EXTRACT": "/v1/extract",
+    "TRANSCRIBE": "/v1/transcribe",
+    "IMAGE_GENERATE": "/v1/image-generate",
+    "WEBHOOK_SECRET": "/v1/webhooks/secret",
+    "WEBHOOK_SECRET_ROTATE": "/v1/webhooks/secret/rotate",
+    "WEBHOOK_TEST": "/v1/webhooks/test",
+    "WEBHOOK_DELIVERIES": "/v1/webhooks/deliveries"
+  },
+  "enums": {
+    "Tool": [
+      "bg_remove",
+      "image_transform",
+      "html_to_pdf",
+      "screenshot",
+      "url_to_markdown",
+      "url_to_json",
+      "transcribe",
+      "image_generate"
+    ],
+    "JobStatus": [
+      "running",
+      "succeeded",
+      "failed",
+      "expired"
+    ],
+    "FluxModel": [
+      "klein-4b",
+      "klein-9b",
+      "dev"
+    ],
+    "AspectRatio": [
+      "1:1",
+      "16:9",
+      "9:16",
+      "4:3",
+      "3:4",
+      "3:2",
+      "2:3",
+      "4:5",
+      "5:4",
+      "21:9"
+    ],
+    "ImageResolution": [
+      "standard",
+      "hd"
+    ],
+    "ViewportPreset": [
+      "desktop",
+      "tablet",
+      "mobile"
+    ],
+    "ImageFormat": [
+      "png",
+      "jpeg",
+      "webp",
+      "avif"
+    ],
+    "ScreenshotType": [
+      "png",
+      "jpeg",
+      "webp"
+    ],
+    "FitMode": [
+      "scale-down",
+      "contain",
+      "cover",
+      "crop",
+      "pad",
+      "scale-up"
+    ],
+    "WatermarkPosition": [
+      "top-left",
+      "top-right",
+      "bottom-left",
+      "bottom-right",
+      "center",
+      "tile"
+    ],
+    "WaitUntil": [
+      "load",
+      "domcontentloaded",
+      "networkidle0",
+      "networkidle2"
+    ],
+    "MediaType": [
+      "screen",
+      "print"
+    ],
+    "MarkdownSource": [
+      "auto",
+      "page",
+      "document"
+    ],
+    "TranscribeTask": [
+      "transcribe",
+      "translate"
+    ],
+    "TranscribeTimestamps": [
+      "none",
+      "segment",
+      "word"
+    ],
+    "TranscribeFormat": [
+      "json",
+      "text",
+      "srt",
+      "vtt"
+    ]
+  },
+  "schemas": {
+    "RemoveBackgroundRequest": {
+      "required": [],
+      "properties": [
+        "add_shadow",
+        "bg_color",
+        "bg_image_url",
+        "channels",
+        "crop",
+        "crop_margin",
+        "fit",
+        "format",
+        "height",
+        "image_file_b64",
+        "image_url",
+        "position",
+        "quality",
+        "response",
+        "roi",
+        "scale",
+        "semitransparency",
+        "shadow_opacity",
+        "shadow_type",
+        "size",
+        "store",
+        "type",
+        "type_level",
+        "webhook_url",
+        "width"
+      ]
+    },
+    "RemoveBackgroundResponse": {
+      "required": [
+        "balance_remaining",
+        "content_type",
+        "credits_used",
+        "expires_at",
+        "idempotent_replay",
+        "job_id",
+        "latency_ms",
+        "output_bytes",
+        "status",
+        "url"
+      ],
+      "properties": [
+        "balance_remaining",
+        "content_type",
+        "credits_used",
+        "expires_at",
+        "idempotent_replay",
+        "job_id",
+        "latency_ms",
+        "output_bytes",
+        "status",
+        "url"
+      ]
+    },
+    "TransformImageRequest": {
+      "required": [],
+      "properties": [
+        "background",
+        "blur",
+        "fit",
+        "format",
+        "height",
+        "image_file_b64",
+        "image_url",
+        "quality",
+        "response",
+        "rotate",
+        "sharpen",
+        "store",
+        "upscale",
+        "watermark_opacity",
+        "watermark_padding",
+        "watermark_position",
+        "watermark_url",
+        "watermark_width",
+        "webhook_url",
+        "width"
+      ]
+    },
+    "TransformImageResponse": {
+      "required": [
+        "balance_remaining",
+        "content_type",
+        "credits_used",
+        "expires_at",
+        "idempotent_replay",
+        "job_id",
+        "latency_ms",
+        "output_bytes",
+        "status",
+        "url"
+      ],
+      "properties": [
+        "balance_remaining",
+        "content_type",
+        "credits_used",
+        "expires_at",
+        "idempotent_replay",
+        "job_id",
+        "latency_ms",
+        "output_bytes",
+        "status",
+        "url"
+      ]
+    },
+    "HtmlToPdfRequest": {
+      "required": [],
+      "properties": [
+        "basic_auth",
+        "block_ads",
+        "block_banners",
+        "cookies",
+        "css",
+        "delay_ms",
+        "footer_html",
+        "format",
+        "header_html",
+        "headers",
+        "height",
+        "hide_selectors",
+        "html",
+        "landscape",
+        "margin",
+        "media",
+        "page_ranges",
+        "prefer_css_page_size",
+        "print_background",
+        "response",
+        "scale",
+        "store",
+        "timeout_ms",
+        "url",
+        "user_agent",
+        "wait_for_selector",
+        "wait_until",
+        "webhook_url",
+        "width"
+      ]
+    },
+    "HtmlToPdfResponse": {
+      "required": [
+        "balance_remaining",
+        "content_type",
+        "credits_used",
+        "expires_at",
+        "idempotent_replay",
+        "job_id",
+        "latency_ms",
+        "output_bytes",
+        "status",
+        "url"
+      ],
+      "properties": [
+        "balance_remaining",
+        "content_type",
+        "credits_used",
+        "expires_at",
+        "idempotent_replay",
+        "job_id",
+        "latency_ms",
+        "output_bytes",
+        "status",
+        "url"
+      ]
+    },
+    "ScreenshotWebsiteRequest": {
+      "required": [],
+      "properties": [
+        "basic_auth",
+        "block_ads",
+        "block_banners",
+        "clip",
+        "cookies",
+        "css",
+        "delay_ms",
+        "device_scale_factor",
+        "full_page",
+        "headers",
+        "height",
+        "hide_selectors",
+        "html",
+        "media",
+        "omit_background",
+        "quality",
+        "response",
+        "scroll_page",
+        "selector",
+        "store",
+        "timeout_ms",
+        "type",
+        "url",
+        "user_agent",
+        "viewport_preset",
+        "wait_for_selector",
+        "wait_until",
+        "webhook_url",
+        "width"
+      ]
+    },
+    "ScreenshotWebsiteResponse": {
+      "required": [
+        "balance_remaining",
+        "content_type",
+        "credits_used",
+        "expires_at",
+        "idempotent_replay",
+        "job_id",
+        "latency_ms",
+        "output_bytes",
+        "status",
+        "url"
+      ],
+      "properties": [
+        "balance_remaining",
+        "content_type",
+        "credits_used",
+        "expires_at",
+        "idempotent_replay",
+        "job_id",
+        "latency_ms",
+        "output_bytes",
+        "status",
+        "url"
+      ]
+    },
+    "UrlToMarkdownRequest": {
+      "required": [
+        "url"
+      ],
+      "properties": [
+        "basic_auth",
+        "block_ads",
+        "cookies",
+        "css",
+        "delay_ms",
+        "headers",
+        "hide_selectors",
+        "only_main_content",
+        "source",
+        "store",
+        "timeout_ms",
+        "url",
+        "user_agent",
+        "wait_for_selector",
+        "webhook_url"
+      ]
+    },
+    "UrlToMarkdownResponse": {
+      "required": [
+        "balance_remaining",
+        "credits_used",
+        "expires_at",
+        "idempotent_replay",
+        "job_id",
+        "latency_ms",
+        "markdown",
+        "status",
+        "url"
+      ],
+      "properties": [
+        "balance_remaining",
+        "credits_used",
+        "expires_at",
+        "idempotent_replay",
+        "job_id",
+        "latency_ms",
+        "markdown",
+        "status",
+        "url"
+      ]
+    },
+    "UrlToJsonRequest": {
+      "required": [
+        "schema",
+        "url"
+      ],
+      "properties": [
+        "basic_auth",
+        "block_ads",
+        "cookies",
+        "css",
+        "delay_ms",
+        "headers",
+        "hide_selectors",
+        "instructions",
+        "schema",
+        "store",
+        "timeout_ms",
+        "url",
+        "user_agent",
+        "wait_for_selector",
+        "webhook_url"
+      ]
+    },
+    "UrlToJsonResponse": {
+      "required": [
+        "balance_remaining",
+        "credits_used",
+        "data",
+        "expires_at",
+        "idempotent_replay",
+        "job_id",
+        "latency_ms",
+        "status",
+        "url"
+      ],
+      "properties": [
+        "balance_remaining",
+        "credits_used",
+        "data",
+        "expires_at",
+        "idempotent_replay",
+        "job_id",
+        "latency_ms",
+        "status",
+        "url"
+      ]
+    },
+    "TranscribeAudioRequest": {
+      "required": [],
+      "properties": [
+        "audio_b64",
+        "audio_url",
+        "language",
+        "prefix",
+        "prompt",
+        "response",
+        "response_format",
+        "store",
+        "task",
+        "timestamp_offset_seconds",
+        "timestamps",
+        "vad_filter",
+        "webhook_url"
+      ]
+    },
+    "TranscribeAudioResponse": {
+      "required": [
+        "balance_remaining",
+        "credits_used",
+        "duration_seconds",
+        "expires_at",
+        "idempotent_replay",
+        "job_id",
+        "language",
+        "latency_ms",
+        "status",
+        "text",
+        "url"
+      ],
+      "properties": [
+        "balance_remaining",
+        "credits_used",
+        "duration_seconds",
+        "expires_at",
+        "format",
+        "idempotent_replay",
+        "job_id",
+        "language",
+        "latency_ms",
+        "segments",
+        "srt",
+        "status",
+        "text",
+        "url",
+        "vtt",
+        "words"
+      ]
+    },
+    "GenerateImageRequest": {
+      "required": [
+        "prompt"
+      ],
+      "properties": [
+        "aspect_ratio",
+        "height",
+        "model",
+        "prompt",
+        "reference_image_urls",
+        "resolution",
+        "response",
+        "seed",
+        "steps",
+        "store",
+        "transparent_background",
+        "webhook_url",
+        "width"
+      ]
+    },
+    "GenerateImageResponse": {
+      "required": [
+        "balance_remaining",
+        "content_type",
+        "credits_used",
+        "expires_at",
+        "idempotent_replay",
+        "job_id",
+        "latency_ms",
+        "model",
+        "output_bytes",
+        "status",
+        "url"
+      ],
+      "properties": [
+        "aspect_ratio",
+        "balance_remaining",
+        "content_type",
+        "credits_used",
+        "expires_at",
+        "height",
+        "idempotent_replay",
+        "job_id",
+        "latency_ms",
+        "model",
+        "output_bytes",
+        "seed",
+        "status",
+        "transparent_background",
+        "url",
+        "width"
+      ]
+    },
+    "EstimateCostRequest": {
+      "required": [],
+      "properties": [
+        "aspect_ratio",
+        "duration_seconds",
+        "full_page",
+        "height",
+        "items",
+        "model",
+        "quantity",
+        "reference_images",
+        "resolution",
+        "steps",
+        "tool",
+        "transparent_background",
+        "width"
+      ]
+    },
+    "EstimateCostResponse": {
+      "required": [
+        "credits",
+        "recommended_pack",
+        "usd"
+      ],
+      "properties": [
+        "balance_credits",
+        "covered_by_current_balance",
+        "credits",
+        "items",
+        "quantity",
+        "recommended_pack",
+        "tool",
+        "unit_credits",
+        "usd",
+        "variant"
+      ]
+    },
+    "GetBalanceResponse": {
+      "required": [
+        "account_id",
+        "balance_credits",
+        "credits_expires_at",
+        "daily_credit_limit",
+        "max_credits_per_call",
+        "monthly_credits",
+        "reserved_credits",
+        "scopes",
+        "tier",
+        "total_available_credits",
+        "usd_value"
+      ],
+      "properties": [
+        "account_id",
+        "allowed_tools",
+        "balance_credits",
+        "credits_expires_at",
+        "daily_credit_limit",
+        "limits",
+        "max_credits_per_call",
+        "monthly_credits",
+        "reserved_credits",
+        "scopes",
+        "tier",
+        "total_available_credits",
+        "usd_value"
+      ]
+    },
+    "ListJobsResponse": {
+      "required": [
+        "jobs"
+      ],
+      "properties": [
+        "jobs",
+        "next_cursor"
+      ]
+    },
+    "GetJobResponse": {
+      "required": [
+        "credits_used",
+        "job_id",
+        "status",
+        "tool",
+        "variant"
+      ],
+      "properties": [
+        "balance_remaining",
+        "completed_at",
+        "content_type",
+        "created_at",
+        "credits_used",
+        "error_code",
+        "error_message",
+        "expires_at",
+        "idempotent_replay",
+        "job_id",
+        "latency_ms",
+        "metadata",
+        "output_bytes",
+        "status",
+        "tool",
+        "url",
+        "variant"
+      ]
+    },
+    "PurgeJobResponse": {
+      "required": [
+        "job_id",
+        "purged",
+        "r2_deleted"
+      ],
+      "properties": [
+        "job_id",
+        "purged",
+        "r2_deleted"
+      ]
+    },
+    "UsageResponse": {
+      "required": [
+        "by_tool",
+        "failed_jobs",
+        "recent_ledger",
+        "succeeded_jobs",
+        "total_credits_spent",
+        "total_jobs",
+        "window_days"
+      ],
+      "properties": [
+        "by_day",
+        "by_tool",
+        "failed_jobs",
+        "recent_ledger",
+        "succeeded_jobs",
+        "total_credits_spent",
+        "total_jobs",
+        "window_days"
+      ]
+    },
+    "BillingPacksResponse": {
+      "required": [
+        "credit_expiry_days",
+        "credit_usd_value",
+        "free_trial_credits",
+        "free_trial_expiry_days",
+        "packs",
+        "sandbox_free_credits",
+        "subscriptions",
+        "tool_prices"
+      ],
+      "properties": [
+        "credit_expiry_days",
+        "credit_usd_value",
+        "free_trial_credits",
+        "free_trial_expiry_days",
+        "packs",
+        "sandbox_free_credits",
+        "subscriptions",
+        "tool_prices"
+      ]
+    },
+    "WebhookSecretResponse": {
+      "required": [
+        "webhook_signing_secret"
+      ],
+      "properties": [
+        "webhook_signing_secret"
+      ]
+    },
+    "RotateWebhookSecretResponse": {
+      "required": [
+        "rotated",
+        "webhook_signing_secret"
+      ],
+      "properties": [
+        "rotated",
+        "webhook_signing_secret"
+      ]
+    },
+    "TestWebhookResponse": {
+      "required": [
+        "attempts",
+        "delivered",
+        "delivery_id",
+        "error_message",
+        "http_status",
+        "latency_ms"
+      ],
+      "properties": [
+        "attempts",
+        "delivered",
+        "delivery_id",
+        "error_message",
+        "http_status",
+        "latency_ms"
+      ]
+    },
+    "ListWebhookDeliveriesResponse": {
+      "required": [
+        "deliveries"
+      ],
+      "properties": [
+        "deliveries"
+      ]
+    }
+  }
+}

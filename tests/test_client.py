@@ -69,7 +69,7 @@ class TestSporkClient(unittest.TestCase):
         def fake_open(req, timeout):
             methods.append((req.get_method(), req.full_url))
             if req.get_method() == "DELETE":
-                return 200, {}, json.dumps({"deleted": True, "job_id": "job_9"}).encode()
+                return 200, {}, json.dumps({"purged": True, "job_id": "job_9", "r2_deleted": True}).encode()
             return 200, {"content-type": "image/png", "x-job-id": "job_9", "x-credits-charged": "3"}, b"\x89PNG"
 
         client = SporkClient("spork_live_123", opener=fake_open)
@@ -78,8 +78,8 @@ class TestSporkClient(unittest.TestCase):
         self.assertEqual(res.job_id, "job_9")
         self.assertEqual(res.credits_charged, 3)
 
-        deleted = client.delete_job("job_9")
-        self.assertTrue(deleted["deleted"])
+        purged = client.delete_job("job_9")
+        self.assertTrue(purged["purged"])
         self.assertEqual(methods[1], ("DELETE", "https://api.spork.run/v1/jobs/job_9"))
 
     def test_async_client_and_batch(self) -> None:
