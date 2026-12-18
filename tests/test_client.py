@@ -1,9 +1,11 @@
 import asyncio
 import hashlib
 import hmac
+import http.server
 import json
 import os
 import secrets
+import threading
 import unittest
 
 from spork_run import (
@@ -195,6 +197,48 @@ class TestSporkClient(unittest.TestCase):
         for _ in range(200):
             fuzz = secrets.token_urlsafe(32)
             self.assertFalse(verify_webhook_signature(body, fuzz, secret, now_sec=now))
+
+    def test_12_refuses_302_redirect_without_leaking_auth(self) -> None:
+        trap_hits = 0
+
+        class TrapHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                nonlocal trap_hits
+                trap_hits += 1
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args) -> None:
+                pass
+
+        trap = http.server.HTTPServer(("127.0.0.1", 0), TrapHandler)
+        trap_url = f"http://127.0.0.1:{trap.server_port}/steal"
+
+        class RedirectHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(302)
+                self.send_header("Location", trap_url)
+                self.end_headers()
+
+            def log_message(self, *args) -> None:
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), RedirectHandler)
+        t1 = threading.Thread(target=trap.serve_forever, daemon=True)
+        t2 = threading.Thread(target=srv.serve_forever, daemon=True)
+        t1.start()
+        t2.start()
+        try:
+            client = SporkClient("spork_live_secret", base_url=f"http://127.0.0.1:{srv.server_port}", max_retries=2)
+            with self.assertRaises(SporkApiError) as ctx:
+                client.get_balance()
+            self.assertEqual(ctx.exception.status, 302)
+            self.assertEqual(trap_hits, 0)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            trap.shutdown()
+            trap.server_close()
 
 
 if __name__ == "__main__":

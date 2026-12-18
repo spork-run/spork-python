@@ -20,10 +20,7 @@ pip install spork-run
 import os
 from spork_run import SporkClient
 
-spork = SporkClient(
-    api_key=os.environ["SPORK_API_KEY"],
-    auto_idempotency_key=True,
-)
+spork = SporkClient(auto_idempotency_key=True)  # reads SPORK_API_KEY from env
 
 # Website screenshot (1 credit = $0.005)
 shot = spork.screenshot(url="https://stripe.com", viewport_preset="desktop", block_banners=True)
@@ -65,6 +62,30 @@ async def main():
     print(len(pages))
 
 asyncio.run(main())
+```
+
+## Local File Uploads, Raw Captions & Error Helpers
+
+```python
+from pathlib import Path
+from spork_run import SporkApiError
+
+# Multipart upload (bg-remove / image transform up to 20 MB, audio up to 12 MB)
+cutout = spork.remove_background_file_binary(
+    Path("product.jpg").read_bytes(), "product.jpg", content_type="image/jpeg", crop=True, store=False
+)
+srt = spork.transcribe_file_raw(
+    Path("clip.mp3").read_bytes(), "clip.mp3", content_type="audio/mpeg", response_format="srt"
+)
+print(srt.text)
+
+try:
+    spork.screenshot(url="https://example.com")
+except SporkApiError as err:
+    if err.is_insufficient_credits:
+        pass  # top up credits
+    elif err.is_retryable:
+        pass  # requeue after err.retry_after_seconds
 ```
 
 ## Verify Webhook Signatures
