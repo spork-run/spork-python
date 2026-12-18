@@ -5,14 +5,38 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "spork-run"
 version = "0.1.0"
-description = "Zero-dependency Python SDK (sync and asyncio) for the Spork API."
+description = "Zero-dependency Python SDK (sync + asyncio) for HTML to PDF, website screenshots, URL to Markdown/JSON, background removal, WebP/AVIF resizing, Whisper SRT/VTT transcription, and FLUX.2."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Spork (Family Media LLC)", email = "dev@spork.run" }]
-keywords = ["spork", "spork-run", "screenshot", "html-to-pdf", "markdown", "background-removal", "whisper", "flux"]
+keywords = [
+    "spork",
+    "spork-run",
+    "html-to-pdf",
+    "pdf",
+    "screenshot",
+    "url-to-markdown",
+    "markdown",
+    "rag",
+    "background-removal",
+    "image-processing",
+    "webp",
+    "avif",
+    "whisper",
+    "transcription",
+    "srt",
+    "vtt",
+    "flux",
+    "async",
+    "asyncio",
+    "fastapi",
+    "celery",
+    "sdk",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
+    "Framework :: AsyncIO",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
@@ -20,6 +44,10 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Multimedia :: Graphics",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+    "Topic :: Software Development :: Libraries :: Python Modules",
     "Typing :: Typed",
 ]
 dependencies = []

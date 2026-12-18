@@ -1,8 +1,10 @@
 # spork-run
 
-Official zero-dependency Python SDK for the [Spork API](https://spork.run): 8 pay-as-you-go web, document, image, audio, and FLUX.2 generation tools on one prepaid credit balance.
+Zero-dependency Python SDK (sync and `asyncio`) for the [Spork API](https://spork.run): **background removal**, **WebP/AVIF image resizing and upscaling**, **Whisper audio transcription (SRT/VTT)**, **HTML to PDF**, **website screenshots**, **URL to Markdown and JSON extraction**, and **FLUX.2 image generation** on one prepaid credit balance.
 
-- **Zero runtime dependencies**: Python 3.10+ stdlib only (`SporkClient` sync + `AsyncSporkClient` asyncio), typed with `py.typed`.
+No PyTorch, CUDA, ONNX, Playwright, ImageMagick, or FFmpeg required. Installs cleanly in `python:3.12-slim` containers for FastAPI, LangGraph, Django, and Celery workers.
+
+- **Zero runtime dependencies**: Python 3.10+ stdlib only (`SporkClient` sync + `AsyncSporkClient` asyncio), typed with PEP 561 `py.typed` and `TypedDict` schemas.
 - **Drop-in HTTP transport**: Plug in `AsyncSporkClient.from_httpx(client)`, custom openers, proxies, or test stubs.
 - **Safe retries**: Retries `429` (honoring numeric and HTTP-date `Retry-After` up to 30s), `502`/`503`/`504`, and transport errors with jitter, only on `GET` or requests carrying an `Idempotency-Key`.
 - **Bounded concurrency**: `spork.batch(items, fn, concurrency=8, return_exceptions=False)` preserves order and cancels sibling tasks on fail-fast.
@@ -12,6 +14,8 @@ Official zero-dependency Python SDK for the [Spork API](https://spork.run): 8 pa
 
 ```bash
 pip install spork-run
+# or with uv:
+uv add spork-run
 ```
 
 ## Quickstart (Sync)
@@ -115,6 +119,21 @@ event = construct_webhook_event(
 )
 ```
 
+## All 8 Tools & Helpers
+
+| Capability | Methods | Endpoint | Cost |
+| :--- | :--- | :--- | :--- |
+| Website screenshots | `screenshot`, `screenshot_binary` | `POST /v1/screenshot` | 1 credit ($0.005) |
+| URL & document to Markdown (RAG) | `url_to_markdown` | `POST /v1/markdown` | 1 credit ($0.005) |
+| Structured JSON extraction | `url_to_json` | `POST /v1/extract` | 5 credits ($0.025) |
+| HTML / URL to PDF invoices | `html_to_pdf`, `html_to_pdf_binary` | `POST /v1/pdf` | 1 credit ($0.005) |
+| Background removal (BiRefNet) | `remove_background`, `remove_background_binary`, `remove_background_file`, `remove_background_file_binary` | `POST /v1/bg-remove` | 1 credit ($0.005) |
+| Image transform, WebP/AVIF & 2x upscale | `image_transform`, `image_transform_binary`, `image_transform_file`, `image_transform_file_binary` | `POST /v1/image` | 1 credit ($0.005) |
+| Audio transcription (Whisper, SRT/VTT) | `transcribe`, `transcribe_raw`, `transcribe_file`, `transcribe_file_raw` | `POST /v1/transcribe` | 1 credit/min ($0.30/hr) |
+| FLUX.2 image generation & editing | `generate_image`, `generate_image_binary` | `POST /v1/image-generate` | from 2 credits ($0.01) |
+
+Account, jobs & webhooks (0 credits): `get_balance`, `estimate_cost`, `list_jobs`, `get_job`, `delete_job`, `download_job`, `get_usage`, `get_billing_packs`, `get_webhook_secret`, `rotate_webhook_secret`, `test_webhook`, `list_webhook_deliveries`.
+
 ## Security & Supply Chain
 
 - **Zero dependencies & plain source**: Pure readable Python modules shipped directly. No compiled extensions, no install-time scripts, and no telemetry.
@@ -123,6 +142,7 @@ event = construct_webhook_event(
 
 ## Links
 
+- Python SDK Guide: https://spork.run/sdk/python
 - Docs & Quickstart: https://spork.run/docs/quickstart
 - Pricing: https://spork.run/pricing
 - OpenAPI 3.1 Spec: https://api.spork.run/openapi.json
