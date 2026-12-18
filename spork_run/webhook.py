@@ -31,8 +31,13 @@ def verify_webhook_signature(
             continue
         k, v = part.split("=", 1)
         k, v = k.strip(), v.strip()
-        if k == "t" and v.isascii() and v.isdigit():
-            ts = int(v)
+        if k == "t":
+            if ts is not None or not (v.isascii() and v.isdigit()):
+                return False
+            parsed = int(v)
+            if parsed <= 0:
+                return False
+            ts = parsed
         elif k == "v1" and _HEX64_RE.match(v) and len(signatures) < 5:
             signatures.append(v.lower())
 

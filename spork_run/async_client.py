@@ -180,7 +180,7 @@ class AsyncSporkClient:
             if not can_retry or i == attempts - 1 or status not in (429, 502, 503, 504):
                 break
             retry_after = parse_retry_after(resp_headers.get("retry-after"))
-            if status == 429 and retry_after is not None and retry_after > 30:
+            if retry_after is not None and retry_after > 30:
                 break
             jitter = random.uniform(0.0, 0.4)
             delay = (retry_after + jitter) if (retry_after is not None and retry_after > 0) else min(4.0, 0.3 * (2**i) + jitter)

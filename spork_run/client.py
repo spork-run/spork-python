@@ -3,6 +3,7 @@ from __future__ import annotations
 import concurrent.futures
 import email.utils
 import json
+import math
 import mimetypes
 import os
 import random
@@ -72,7 +73,7 @@ def parse_retry_after(value: str | None) -> float | None:
     stripped = value.strip()
     try:
         parsed = float(stripped)
-        return parsed if parsed >= 0 else None
+        return parsed if math.isfinite(parsed) and parsed >= 0 else None
     except ValueError:
         pass
     try:
@@ -241,9 +242,13 @@ class SporkClient:
         auto_idempotency_key: bool = False,
         opener: SyncOpener | None = None,
     ) -> None:
-        resolved_key = (api_key if api_key is not None else os.environ.get("SPORK_API_KEY", "")).strip()
+        resolved_key = (api_key if api_key is not None else os.environ.get("SPORK_API_KEY", "")).strip(" \t")
         if not resolved_key:
             raise ValueError("SporkClient requires api_key (or SPORK_API_KEY env var).")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in resolved_key):
+            raise ValueError("SporkClient api_key must not contain control characters.")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in base_url):
+            raise ValueError("SporkClient base_url must not contain control characters.")
         parsed = urllib.parse.urlparse(base_url.strip())
         if parsed.scheme not in ("https", "http") or not parsed.netloc:
             raise ValueError("SporkClient base_url must be a valid https:// or http:// URL.")
@@ -338,7 +343,7 @@ class SporkClient:
             if not can_retry or i == attempts - 1 or status not in (429, 502, 503, 504):
                 break
             retry_after = parse_retry_after(resp_headers.get("retry-after"))
-            if status == 429 and retry_after is not None and retry_after > 30:
+            if retry_after is not None and retry_after > 30:
                 break
             jitter = random.uniform(0.0, 0.4)
             delay = (retry_after + jitter) if (retry_after is not None and retry_after > 0) else min(4.0, 0.3 * (2**i) + jitter)

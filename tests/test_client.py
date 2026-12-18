@@ -9,6 +9,7 @@ import pathlib
 import secrets
 import tempfile
 import threading
+import time
 import unittest
 
 from spork_run import (
@@ -333,6 +334,71 @@ class TestSporkClient(unittest.TestCase):
                 self.assertEqual(out[2], 30)
 
         asyncio.run(check_async())
+
+    def test_14_ephyra_parity_503_retry_after_strict_webhook_and_crlf_guards(self) -> None:
+        # Constructor rejects control chars in api_key and base_url
+        with self.assertRaises(ValueError):
+            SporkClient("spork_live_abc\r\nX-Evil: 1")
+        with self.assertRaises(ValueError):
+            SporkClient("spork_live_abc\x00null")
+        with self.assertRaises(ValueError):
+            SporkClient("spork_live_abc", base_url="https://api.spork.run\r\n")
+
+        # 503 with Retry-After > 30s must bail immediately without sleeping (sync + async)
+        sync_calls = 0
+
+        def fake_503(_req, _timeout):
+            nonlocal sync_calls
+            sync_calls += 1
+            return 503, {"retry-after": "86400"}, b'{"error":"service_maintenance","message":"maintenance"}'
+
+        c = SporkClient("spork_live_abc", max_retries=2, opener=fake_503)
+        t0 = time.monotonic()
+        with self.assertRaises(SporkApiError) as ctx:
+            c.get_balance()
+        self.assertEqual(ctx.exception.status, 503)
+        self.assertEqual(ctx.exception.retry_after_seconds, 86400.0)
+        self.assertEqual(sync_calls, 1)
+        self.assertLess(time.monotonic() - t0, 2.0)
+
+        async def check_async_503() -> None:
+            async_calls = 0
+
+            async def fake_async_503(_m, _u, _h, _d, _t):
+                nonlocal async_calls
+                async_calls += 1
+                return 503, {"retry-after": "inf"}, b'{"error":"service_maintenance"}'
+
+            ac = AsyncSporkClient("spork_live_abc", max_retries=1, transport=fake_async_503)
+            with self.assertRaises(SporkApiError) as actx:
+                await ac.get_balance()
+            self.assertEqual(actx.exception.status, 503)
+            self.assertIsNone(actx.exception.retry_after_seconds)
+            self.assertGreaterEqual(async_calls, 1)
+
+            async_huge_calls = 0
+
+            async def fake_async_huge(_m, _u, _h, _d, _t):
+                nonlocal async_huge_calls
+                async_huge_calls += 1
+                return 503, {"retry-after": "86400"}, b'{"error":"service_maintenance"}'
+
+            ac2 = AsyncSporkClient("spork_live_abc", max_retries=2, transport=fake_async_huge)
+            with self.assertRaises(SporkApiError):
+                await ac2.get_balance()
+            self.assertEqual(async_huge_calls, 1)
+
+        asyncio.run(check_async_503())
+
+        # Strict webhook t=: reject duplicate t=, malformed t=, + prefix, and t=0
+        secret = "whsec_strict"
+        now = 1760000000
+        body = '{"event":"job.succeeded"}'
+        sig = hmac.new(secret.encode(), f"{now}.{body}".encode(), hashlib.sha256).hexdigest()
+        self.assertFalse(verify_webhook_signature(body, f"t={now},t={now},v1={sig}", secret, now_sec=now))
+        self.assertFalse(verify_webhook_signature(body, f"t=bad,t={now},v1={sig}", secret, now_sec=now))
+        self.assertFalse(verify_webhook_signature(body, f"t=+{now},v1={sig}", secret, now_sec=now))
+        self.assertFalse(verify_webhook_signature(body, f"t=0,v1={sig}", secret, now_sec=0))
 
 
 if __name__ == "__main__":
