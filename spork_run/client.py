@@ -521,8 +521,11 @@ class SporkClient:
     def rotate_webhook_secret(self) -> RotateWebhookSecretResponse:
         return cast(RotateWebhookSecretResponse, self._request_json("POST", Endpoints.WEBHOOK_SECRET_ROTATE, {}))
 
-    def test_webhook(self, webhook_url: str) -> TestWebhookResponse:
-        return cast(TestWebhookResponse, self._request_json("POST", Endpoints.WEBHOOK_TEST, {"webhook_url": webhook_url}))
+    def test_webhook(self, webhook_url: str, *, webhook_format: str | None = None) -> TestWebhookResponse:
+        payload: dict[str, Any] = {"webhook_url": webhook_url}
+        if webhook_format:
+            payload["webhook_format"] = webhook_format
+        return cast(TestWebhookResponse, self._request_json("POST", Endpoints.WEBHOOK_TEST, payload))
 
     def list_webhook_deliveries(self, limit: int = 25) -> ListWebhookDeliveriesResponse:
         return cast(ListWebhookDeliveriesResponse, self._request_json("GET", f"{Endpoints.WEBHOOK_DELIVERIES}?limit={max(1, min(100, int(limit)))}"))

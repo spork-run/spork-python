@@ -215,23 +215,39 @@ class TestSporkClient(unittest.TestCase):
             sync_client.batch([1, 2, 3], lambda n: (_ for _ in ()).throw(RuntimeError("sync_boom")) if n == 2 else n, concurrency=2)
 
     def test_11_webhook_signature_rotated_utf8_and_fuzz(self) -> None:
-        secret = "whsec_secret_123"
+        import base64
+
+        raw_key = secrets.token_bytes(32)
+        secret = f"whsec_{base64.b64encode(raw_key).decode('ascii')}"
+        wh_id = "dlv_0123456789abcdef01234567"
         body = '{"event":"job.succeeded","text":"café 🚀 日本語"}'
         now = 1760000000
-        sig = hmac.new(secret.encode(), f"{now}.{body}".encode("utf-8"), hashlib.sha256).hexdigest()
-        old = "a" * 64
+        sig = base64.b64encode(
+            hmac.new(raw_key, f"{wh_id}.{now}.{body}".encode("utf-8"), hashlib.sha256).digest()
+        ).decode("ascii")
+        old = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
 
-        self.assertTrue(verify_webhook_signature(body, f"t={now},v1={sig}", secret, now_sec=now + 300))
-        self.assertTrue(verify_webhook_signature(body, f"t={now},v1={sig}", secret, now_sec=now - 300))
-        self.assertTrue(verify_webhook_signature(body, f"t={now},v1={sig.upper()}", secret, now_sec=now))
-        self.assertTrue(verify_webhook_signature(body, f"t={now},v1={old},v1={sig}", secret, now_sec=now))
-        self.assertFalse(verify_webhook_signature(body, f"t={now},v1={sig}", secret, now_sec=now + 301))
-        self.assertFalse(verify_webhook_signature(body, f"t={now},v1={sig}", secret, now_sec=now - 301))
-        many = ",".join(f"v1={old}" for _ in range(5))
-        self.assertFalse(verify_webhook_signature(body, f"t={now},{many},v1={sig}", secret, now_sec=now))
+        def hdrs(sig_hdr: str, ts_val: str = str(now), id_val: str = wh_id) -> dict[str, str]:
+            return {"Webhook-Id": id_val, "Webhook-Timestamp": ts_val, "Webhook-Signature": sig_hdr}
+
+        self.assertTrue(verify_webhook_signature(body, hdrs(f"v1,{sig}"), secret, now_sec=now + 300))
+        self.assertTrue(verify_webhook_signature(body, hdrs(f"v1,{sig}"), secret, now_sec=now - 300))
+        self.assertTrue(verify_webhook_signature(body, hdrs(f"v1,{old} v1,{sig}"), secret, now_sec=now))
+        # Legacy whsec_spork_* UTF-8 fallback
+        legacy_secret = "whsec_spork_legacy_secret"
+        legacy_sig = base64.b64encode(
+            hmac.new(legacy_secret.encode("utf-8"), f"{wh_id}.{now}.{body}".encode("utf-8"), hashlib.sha256).digest()
+        ).decode("ascii")
+        self.assertTrue(verify_webhook_signature(body, hdrs(f"v1,{legacy_sig}"), legacy_secret, now_sec=now))
+
+        self.assertFalse(verify_webhook_signature(body, hdrs(f"v1,{sig}"), secret, now_sec=now + 301))
+        self.assertFalse(verify_webhook_signature(body, hdrs(f"v1,{sig}"), secret, now_sec=now - 301))
+        self.assertFalse(verify_webhook_signature(body + " ", hdrs(f"v1,{sig}"), secret, now_sec=now))
+        many = " ".join(f"v1,{old}" for _ in range(5))
+        self.assertFalse(verify_webhook_signature(body, hdrs(f"{many} v1,{sig}"), secret, now_sec=now))
         for _ in range(200):
             fuzz = secrets.token_urlsafe(32)
-            self.assertFalse(verify_webhook_signature(body, fuzz, secret, now_sec=now))
+            self.assertFalse(verify_webhook_signature(body, hdrs(fuzz), secret, now_sec=now))
 
     def test_12_refuses_302_redirect_without_leaking_auth(self) -> None:
         trap_hits = 0
@@ -276,14 +292,29 @@ class TestSporkClient(unittest.TestCase):
             trap.server_close()
 
     def test_13_unicode_webhook_guard_path_upload_context_mgr_and_batch_settled(self) -> None:
-        # Unicode superscript digit '²' must return False, NEVER raise ValueError
-        self.assertFalse(verify_webhook_signature("{}", f"t=²,v1={'a' * 64}", "whsec_x"))
+        import base64
 
-        secret = "whsec_evt"
+        # Unicode superscript digit '²' must return False, NEVER raise ValueError
+        self.assertFalse(
+            verify_webhook_signature(
+                "{}",
+                {"webhook-id": "dlv_1", "webhook-timestamp": "²", "webhook-signature": "v1," + base64.b64encode(b"0" * 32).decode("ascii")},
+                "whsec_" + base64.b64encode(b"x" * 32).decode("ascii"),
+            )
+        )
+
+        raw_key = secrets.token_bytes(32)
+        secret = "whsec_" + base64.b64encode(raw_key).decode("ascii")
+        wh_id = "dlv_evt_77"
         now = 1760000000
         body = '{"event":"job.succeeded","job_id":"job_77"}'
-        sig = hmac.new(secret.encode(), f"{now}.{body}".encode(), hashlib.sha256).hexdigest()
-        evt = construct_webhook_event(body, f"t={now},v1={sig}", secret, now_sec=now)
+        sig = base64.b64encode(hmac.new(raw_key, f"{wh_id}.{now}.{body}".encode(), hashlib.sha256).digest()).decode("ascii")
+        evt = construct_webhook_event(
+            body,
+            {"webhook-id": wh_id, "webhook-timestamp": str(now), "webhook-signature": f"v1,{sig}"},
+            secret,
+            now_sec=now,
+        )
         self.assertEqual(evt["job_id"], "job_77")
         with self.assertRaises(SporkError):
             construct_webhook_event(body, None, secret)
@@ -390,15 +421,19 @@ class TestSporkClient(unittest.TestCase):
 
         asyncio.run(check_async_503())
 
-        # Strict webhook t=: reject duplicate t=, malformed t=, + prefix, and t=0
-        secret = "whsec_strict"
+        # Strict webhook-timestamp: reject missing id, malformed ts, + prefix, and ts=0
+        import base64
+
+        raw_key = secrets.token_bytes(32)
+        secret = f"whsec_{base64.b64encode(raw_key).decode('ascii')}"
+        wh_id = "dlv_strict_1"
         now = 1760000000
         body = '{"event":"job.succeeded"}'
-        sig = hmac.new(secret.encode(), f"{now}.{body}".encode(), hashlib.sha256).hexdigest()
-        self.assertFalse(verify_webhook_signature(body, f"t={now},t={now},v1={sig}", secret, now_sec=now))
-        self.assertFalse(verify_webhook_signature(body, f"t=bad,t={now},v1={sig}", secret, now_sec=now))
-        self.assertFalse(verify_webhook_signature(body, f"t=+{now},v1={sig}", secret, now_sec=now))
-        self.assertFalse(verify_webhook_signature(body, f"t=0,v1={sig}", secret, now_sec=0))
+        sig = base64.b64encode(hmac.new(raw_key, f"{wh_id}.{now}.{body}".encode(), hashlib.sha256).digest()).decode("ascii")
+        self.assertFalse(verify_webhook_signature(body, {"webhook-id": "", "webhook-timestamp": str(now), "webhook-signature": f"v1,{sig}"}, secret, now_sec=now))
+        self.assertFalse(verify_webhook_signature(body, {"webhook-id": wh_id, "webhook-timestamp": "bad", "webhook-signature": f"v1,{sig}"}, secret, now_sec=now))
+        self.assertFalse(verify_webhook_signature(body, {"webhook-id": wh_id, "webhook-timestamp": f"+{now}", "webhook-signature": f"v1,{sig}"}, secret, now_sec=now))
+        self.assertFalse(verify_webhook_signature(body, {"webhook-id": wh_id, "webhook-timestamp": "0", "webhook-signature": f"v1,{sig}"}, secret, now_sec=0))
 
 
 if __name__ == "__main__":

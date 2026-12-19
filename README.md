@@ -124,11 +124,12 @@ except SporkError:
 
 ```python
 import os
-from spork_run import WEBHOOK_SIGNATURE_HEADER, construct_webhook_event
+from spork_run import construct_webhook_event
 
+# Verifies Standard Webhooks headers (webhook-id, webhook-timestamp, webhook-signature)
 event = construct_webhook_event(
     raw_body,
-    request.headers.get(WEBHOOK_SIGNATURE_HEADER),
+    request.headers,
     os.environ["SPORK_WEBHOOK_SECRET"],
 )
 ```

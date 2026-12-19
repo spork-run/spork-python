@@ -29,6 +29,7 @@ class RemoveBackgroundRequest(TypedDict, total=False):
     image_file_b64: str
     store: bool
     webhook_url: str
+    webhook_format: Literal["auto", "spork", "slack", "discord", "telegram", "teams", "google_chat", "mattermost", "ntfy"]
 
 class RemoveBackgroundResponse(TypedDict):
     job_id: str
@@ -62,6 +63,7 @@ class TransformImageRequest(TypedDict, total=False):
     image_file_b64: str
     store: bool
     webhook_url: str
+    webhook_format: Literal["auto", "spork", "slack", "discord", "telegram", "teams", "google_chat", "mattermost", "ntfy"]
 
 class TransformImageResponse(TypedDict):
     job_id: str
@@ -104,6 +106,7 @@ class HtmlToPdfRequest(TypedDict, total=False):
     block_ads: bool
     store: bool
     webhook_url: str
+    webhook_format: Literal["auto", "spork", "slack", "discord", "telegram", "teams", "google_chat", "mattermost", "ntfy"]
 
 class HtmlToPdfResponse(TypedDict):
     job_id: str
@@ -146,6 +149,7 @@ class ScreenshotWebsiteRequest(TypedDict, total=False):
     block_ads: bool
     store: bool
     webhook_url: str
+    webhook_format: Literal["auto", "spork", "slack", "discord", "telegram", "teams", "google_chat", "mattermost", "ntfy"]
 
 class ScreenshotWebsiteResponse(TypedDict):
     job_id: str
@@ -175,6 +179,7 @@ class UrlToMarkdownRequest(TypedDict, total=False):
     block_ads: bool
     store: bool
     webhook_url: str
+    webhook_format: Literal["auto", "spork", "slack", "discord", "telegram", "teams", "google_chat", "mattermost", "ntfy"]
 
 class UrlToMarkdownResponse(TypedDict):
     job_id: str
@@ -203,6 +208,7 @@ class UrlToJsonRequest(TypedDict, total=False):
     block_ads: bool
     store: bool
     webhook_url: str
+    webhook_format: Literal["auto", "spork", "slack", "discord", "telegram", "teams", "google_chat", "mattermost", "ntfy"]
 
 class UrlToJsonResponse(TypedDict):
     job_id: str
@@ -229,6 +235,7 @@ class TranscribeAudioRequest(TypedDict, total=False):
     response: Literal["json", "binary", "raw"]
     store: bool
     webhook_url: str
+    webhook_format: Literal["auto", "spork", "slack", "discord", "telegram", "teams", "google_chat", "mattermost", "ntfy"]
 
 class TranscribeAudioResponse(TypedDict, total=False):
     job_id: str
@@ -261,6 +268,7 @@ class GenerateImageRequest(TypedDict, total=False):
     reference_image_urls: list[str]
     store: bool
     webhook_url: str
+    webhook_format: Literal["auto", "spork", "slack", "discord", "telegram", "teams", "google_chat", "mattermost", "ntfy"]
 
 class GenerateImageResponse(TypedDict, total=False):
     job_id: str
@@ -377,9 +385,10 @@ class RotateWebhookSecretResponse(TypedDict):
     webhook_signing_secret: str
     rotated: Literal[True]
 
-class TestWebhookResponse(TypedDict):
+class TestWebhookResponse(TypedDict, total=False):
     delivery_id: str
     delivered: bool
+    format: str
     attempts: int
     http_status: int | None
     latency_ms: int

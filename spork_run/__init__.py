@@ -59,13 +59,21 @@ from .types import (
     UsageResponse,
     WebhookSecretResponse,
 )
-from .webhook import WEBHOOK_SIGNATURE_HEADER, construct_webhook_event, verify_webhook_signature
+from .webhook import (
+    WEBHOOK_ID_HEADER,
+    WEBHOOK_SIGNATURE_HEADER,
+    WEBHOOK_TIMESTAMP_HEADER,
+    construct_webhook_event,
+    verify_webhook_signature,
+)
 
 __all__ = [
     "API_VERSION",
     "DEFAULT_BASE_URL",
     "SDK_VERSION",
+    "WEBHOOK_ID_HEADER",
     "WEBHOOK_SIGNATURE_HEADER",
+    "WEBHOOK_TIMESTAMP_HEADER",
     "AspectRatio",
     "AsyncSporkClient",
     "AsyncTransport",

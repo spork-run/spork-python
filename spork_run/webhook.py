@@ -1,69 +1,108 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac
 import json
 import re
 import time
+from collections.abc import Mapping
 from typing import Any
 
 from .errors import SporkError
 
-WEBHOOK_SIGNATURE_HEADER = "X-Spork-Signature"
-_HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+WEBHOOK_ID_HEADER = "webhook-id"
+WEBHOOK_TIMESTAMP_HEADER = "webhook-timestamp"
+WEBHOOK_SIGNATURE_HEADER = "webhook-signature"
+_B64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
+
+
+def _get_header(headers: Mapping[str, str] | None, name: str) -> str:
+    if not headers or not isinstance(headers, Mapping):
+        return ""
+    target = name.lower()
+    for k, v in headers.items():
+        if isinstance(k, str) and k.lower() == target and isinstance(v, str):
+            return v.strip()
+    return ""
+
+
+def _decode_b64_strict(value: str) -> bytes | None:
+    if not value or len(value) % 4 != 0 or not _B64_RE.match(value):
+        return None
+    try:
+        return base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+
+
+def _decode_webhook_secret(webhook_secret: str) -> bytes:
+    if webhook_secret.startswith("whsec_"):
+        raw = webhook_secret[6:]
+        decoded = _decode_b64_strict(raw)
+        if decoded:
+            return decoded
+    return webhook_secret.encode("utf-8")
 
 
 def verify_webhook_signature(
     raw_body: str | bytes,
-    signature_header: str | None,
+    headers: Mapping[str, str] | None,
     webhook_secret: str | None,
     tolerance_seconds: int = 300,
     now_sec: int | None = None,
 ) -> bool:
-    """Verify an X-Spork-Signature header (`t=<unix>,v1=<hex>`) in constant time."""
-    if not signature_header or not webhook_secret or tolerance_seconds < 0:
+    """Verify Standard Webhooks headers (`webhook-id`, `webhook-timestamp`, `webhook-signature`) in constant time."""
+    if not headers or not webhook_secret or tolerance_seconds < 0:
         return False
 
-    ts: int | None = None
-    signatures: list[str] = []
-    for part in signature_header.split(","):
-        if "=" not in part:
-            continue
-        k, v = part.split("=", 1)
-        k, v = k.strip(), v.strip()
-        if k == "t":
-            if ts is not None or not (v.isascii() and v.isdigit()):
-                return False
-            parsed = int(v)
-            if parsed <= 0:
-                return False
-            ts = parsed
-        elif k == "v1" and _HEX64_RE.match(v) and len(signatures) < 5:
-            signatures.append(v.lower())
+    webhook_id = _get_header(headers, WEBHOOK_ID_HEADER)
+    webhook_ts = _get_header(headers, WEBHOOK_TIMESTAMP_HEADER)
+    webhook_sig = _get_header(headers, WEBHOOK_SIGNATURE_HEADER)
+    if not webhook_id or not webhook_ts or not webhook_sig:
+        return False
 
-    if ts is None or not signatures:
+    if not (webhook_ts.isascii() and webhook_ts.isdigit()):
+        return False
+    ts = int(webhook_ts)
+    if ts <= 0:
         return False
 
     current = int(time.time()) if now_sec is None else now_sec
     if abs(current - ts) > tolerance_seconds:
         return False
 
+    signatures: list[bytes] = []
+    for part in webhook_sig.split():
+        if "," not in part:
+            continue
+        version, b64_sig = part.split(",", 1)
+        if version != "v1" or len(signatures) >= 5:
+            continue
+        decoded = _decode_b64_strict(b64_sig)
+        if decoded is not None and len(decoded) == 32:
+            signatures.append(decoded)
+
+    if not signatures:
+        return False
+
     body_bytes = raw_body.encode("utf-8") if isinstance(raw_body, str) else raw_body
-    signed_payload = f"{ts}.".encode("utf-8") + body_bytes
-    expected = hmac.new(webhook_secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+    signed_payload = f"{webhook_id}.{webhook_ts}.".encode("utf-8") + body_bytes
+    expected = hmac.new(_decode_webhook_secret(webhook_secret), signed_payload, hashlib.sha256).digest()
     return any(hmac.compare_digest(sig, expected) for sig in signatures)
 
 
 def construct_webhook_event(
     raw_body: str | bytes,
-    signature_header: str | None,
+    headers: Mapping[str, str] | None,
     webhook_secret: str | None,
     tolerance_seconds: int = 300,
     now_sec: int | None = None,
 ) -> dict[str, Any]:
-    """Verify X-Spork-Signature and parse the JSON webhook payload."""
-    if not verify_webhook_signature(raw_body, signature_header, webhook_secret, tolerance_seconds, now_sec):
-        raise SporkError("Invalid or expired X-Spork-Signature header.")
+    """Verify Standard Webhooks headers and parse the JSON webhook payload."""
+    if not verify_webhook_signature(raw_body, headers, webhook_secret, tolerance_seconds, now_sec):
+        raise SporkError("Invalid or expired Standard Webhooks signature.")
     try:
         text = raw_body.decode("utf-8") if isinstance(raw_body, bytes) else raw_body
         parsed = json.loads(text)
