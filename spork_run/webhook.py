@@ -16,15 +16,21 @@ WEBHOOK_ID_HEADER = "webhook-id"
 WEBHOOK_TIMESTAMP_HEADER = "webhook-timestamp"
 WEBHOOK_SIGNATURE_HEADER = "webhook-signature"
 _B64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
+_INVALID_WEBHOOK_ID_RE = re.compile(r"[\x00-\x20\x7f]")
+_MAX_WEBHOOK_ID_LENGTH = 256
+_MAX_SIGNATURE_HEADER_LENGTH = 4096
 
 
 def _get_header(headers: Mapping[str, str] | None, name: str) -> str:
     if not headers or not isinstance(headers, Mapping):
         return ""
     target = name.lower()
+    wsgi_target = f"http_{target.replace('-', '_')}"
     for k, v in headers.items():
-        if isinstance(k, str) and k.lower() == target and isinstance(v, str):
-            return v.strip()
+        if isinstance(k, str):
+            norm = k.lower()
+            if (norm == target or norm == wsgi_target) and isinstance(v, str):
+                return v.strip()
     return ""
 
 
@@ -54,13 +60,28 @@ def verify_webhook_signature(
     now_sec: int | None = None,
 ) -> bool:
     """Verify Standard Webhooks headers (`webhook-id`, `webhook-timestamp`, `webhook-signature`) in constant time."""
-    if not headers or not webhook_secret or tolerance_seconds < 0:
+    if (
+        not headers
+        or not webhook_secret
+        or isinstance(tolerance_seconds, bool)
+        or not isinstance(tolerance_seconds, int)
+        or tolerance_seconds < 0
+    ):
+        return False
+    if now_sec is not None and (isinstance(now_sec, bool) or not isinstance(now_sec, int)):
         return False
 
     webhook_id = _get_header(headers, WEBHOOK_ID_HEADER)
     webhook_ts = _get_header(headers, WEBHOOK_TIMESTAMP_HEADER)
     webhook_sig = _get_header(headers, WEBHOOK_SIGNATURE_HEADER)
-    if not webhook_id or not webhook_ts or not webhook_sig:
+    if (
+        not webhook_id
+        or not webhook_ts
+        or not webhook_sig
+        or len(webhook_id) > _MAX_WEBHOOK_ID_LENGTH
+        or _INVALID_WEBHOOK_ID_RE.search(webhook_id)
+        or len(webhook_sig) > _MAX_SIGNATURE_HEADER_LENGTH
+    ):
         return False
 
     if not (webhook_ts.isascii() and webhook_ts.isdigit()):
@@ -78,11 +99,13 @@ def verify_webhook_signature(
         if "," not in part:
             continue
         version, b64_sig = part.split(",", 1)
-        if version != "v1" or len(signatures) >= 5:
+        if version != "v1":
             continue
         decoded = _decode_b64_strict(b64_sig)
         if decoded is not None and len(decoded) == 32:
             signatures.append(decoded)
+            if len(signatures) >= 5:
+                break
 
     if not signatures:
         return False

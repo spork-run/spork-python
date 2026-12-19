@@ -434,6 +434,11 @@ class TestSporkClient(unittest.TestCase):
         self.assertFalse(verify_webhook_signature(body, {"webhook-id": wh_id, "webhook-timestamp": "bad", "webhook-signature": f"v1,{sig}"}, secret, now_sec=now))
         self.assertFalse(verify_webhook_signature(body, {"webhook-id": wh_id, "webhook-timestamp": f"+{now}", "webhook-signature": f"v1,{sig}"}, secret, now_sec=now))
         self.assertFalse(verify_webhook_signature(body, {"webhook-id": wh_id, "webhook-timestamp": "0", "webhook-signature": f"v1,{sig}"}, secret, now_sec=0))
+        # v0.2.0 hardening: WSGI HTTP_WEBHOOK_* headers, bool guards, unsafe id, and >4096 sig header
+        self.assertTrue(verify_webhook_signature(body, {"HTTP_WEBHOOK_ID": wh_id, "HTTP_WEBHOOK_TIMESTAMP": str(now), "HTTP_WEBHOOK_SIGNATURE": f"v1,{sig}"}, secret, now_sec=now))
+        self.assertFalse(verify_webhook_signature(body, {"webhook-id": wh_id, "webhook-timestamp": str(now), "webhook-signature": f"v1,{sig}"}, secret, tolerance_seconds=True, now_sec=now))  # type: ignore[arg-type]
+        self.assertFalse(verify_webhook_signature(body, {"webhook-id": "dlv_bad id", "webhook-timestamp": str(now), "webhook-signature": f"v1,{sig}"}, secret, now_sec=now))
+        self.assertFalse(verify_webhook_signature(body, {"webhook-id": wh_id, "webhook-timestamp": str(now), "webhook-signature": f"v1,{sig} " + ("x" * 4100)}, secret, now_sec=now))
 
 
 if __name__ == "__main__":

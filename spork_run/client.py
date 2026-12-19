@@ -39,7 +39,7 @@ from .types import (
     WebhookSecretResponse,
 )
 
-SDK_VERSION = "0.1.0"
+SDK_VERSION = "0.2.0"
 SDK_HEADER = f"spork-python/{SDK_VERSION}"
 IDEMPOTENT_TOOL_PATHS = frozenset(
     {
