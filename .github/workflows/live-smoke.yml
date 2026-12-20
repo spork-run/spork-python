@@ -34,9 +34,30 @@ jobs:
         if: steps.check.outputs.skip == 'false'
         with:
           python-version: '3.13'
-      - name: Run live smoke against api.spork.run
+      - name: Run live smoke against api.spork.run (including live Standard Webhooks via Quick Tunnel)
         if: steps.check.outputs.skip == 'false'
         env:
           SPORK_API_KEY: ${{ secrets.SPORK_CI_API_KEY }}
+          SPORK_WEBHOOK_SECRET: ${{ secrets.SPORK_CI_WEBHOOK_SECRET }}
           PYTHONPATH: .
-        run: python examples/smoke.py
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x /tmp/cloudflared
+          /tmp/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:18787 > /tmp/cf-tunnel.log 2>&1 &
+          CF_PID=$!
+          trap 'kill "$CF_PID" 2>/dev/null || true' EXIT
+
+          TUNNEL_URL=""
+          for _ in $(seq 1 25); do
+            TUNNEL_URL=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf-tunnel.log | head -n1 || true)
+            if [ -n "$TUNNEL_URL" ]; then break; fi
+            sleep 1
+          done
+          if [ -z "$TUNNEL_URL" ]; then
+            echo "::error::Failed to obtain Cloudflare Quick Tunnel URL"
+            cat /tmp/cf-tunnel.log
+            exit 1
+          fi
+          echo "Ephemeral Quick Tunnel ready: $TUNNEL_URL"
+          SPORK_WEBHOOK_LISTEN_PORT=18787 SPORK_WEBHOOK_PUBLIC_URL="${TUNNEL_URL}/webhook" python examples/smoke.py

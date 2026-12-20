@@ -1,8 +1,23 @@
 import base64
+import http.server
+import json
 import os
+import re
 import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
 
-from spork_run import AspectRatio, FluxModel, SporkApiError, SporkClient, Tool, ViewportPreset
+from spork_run import (
+    AspectRatio,
+    FluxModel,
+    SporkApiError,
+    SporkClient,
+    Tool,
+    ViewportPreset,
+    construct_webhook_event,
+)
 
 TINY_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGP4/8gLK2IYWhIAZDKKwbLgKiQAAAAASUVORK5CYII="
@@ -71,13 +86,100 @@ def main() -> None:
         assert webp.data[:4] == b"RIFF" and webp.data[8:12] == b"WEBP"
         print("7. image_transform_file_binary (live multipart -> WebP):", len(webp.data), webp.job_id)
 
-        shot = spork.screenshot(url="https://example.com", viewport_preset=ViewportPreset.DESKTOP)
-        assert shot["url"]
-        print("8. screenshot:", shot["job_id"], shot["output_bytes"])
+        webhook_public_url = os.environ.get("SPORK_WEBHOOK_PUBLIC_URL", "").strip()
+        webhook_listen_port = int(os.environ.get("SPORK_WEBHOOK_LISTEN_PORT", "0") or "0")
+        webhook_secret = os.environ.get("SPORK_WEBHOOK_SECRET", "").strip()
 
-        purged = spork.delete_job(shot["job_id"])
-        assert purged["purged"] is True
-        print("9. delete_job:", purged)
+        captured: dict[str, object] = {}
+        received_evt = threading.Event()
+        httpd: http.server.HTTPServer | None = None
+
+        if webhook_public_url and webhook_listen_port > 0:
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self) -> None:  # noqa: N802
+                    if self.path == "/health":
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/plain")
+                        self.end_headers()
+                        self.wfile.write(b"ok")
+                        return
+                    self.send_response(404)
+                    self.end_headers()
+
+                def do_POST(self) -> None:  # noqa: N802
+                    if self.path == "/webhook":
+                        length = int(self.headers.get("Content-Length", "0"))
+                        raw = self.rfile.read(length)
+                        captured["raw_body"] = raw
+                        captured["headers"] = {k.lower(): v for k, v in self.headers.items()}
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(b'{"ok":true}')
+                        received_evt.set()
+                        return
+                    self.send_response(404)
+                    self.end_headers()
+
+                def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                    return
+
+            httpd = http.server.HTTPServer(("127.0.0.1", webhook_listen_port), Handler)
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+            health_url = urllib.parse.urljoin(webhook_public_url, "/health")
+            tunnel_ready = False
+            for _ in range(25):
+                try:
+                    with urllib.request.urlopen(health_url, timeout=3) as resp:
+                        if resp.status == 200 and resp.read() == b"ok":
+                            tunnel_ready = True
+                            break
+                except Exception:
+                    pass
+                time.sleep(1)
+            assert tunnel_ready, f"Quick Tunnel did not become reachable at {health_url}"
+
+        try:
+            shot_kwargs: dict[str, object] = {
+                "url": "https://example.com",
+                "viewport_preset": ViewportPreset.DESKTOP,
+            }
+            if webhook_public_url and httpd is not None:
+                shot_kwargs["webhook_url"] = webhook_public_url
+            shot = spork.screenshot(**shot_kwargs)
+            assert shot["url"]
+            print("8. screenshot:", shot["job_id"], shot["output_bytes"])
+
+            if httpd is not None:
+                assert received_evt.wait(timeout=15), "timed out waiting for live webhook POST"
+                raw_body = captured["raw_body"]
+                headers = captured["headers"]
+                assert isinstance(raw_body, bytes) and isinstance(headers, dict)
+                assert "x-spork-signature" not in headers, "legacy X-Spork-Signature must not be sent"
+                assert headers.get("webhook-id")
+                assert re.fullmatch(r"\d+", headers.get("webhook-timestamp", ""))
+                assert re.fullmatch(r"v1,[A-Za-z0-9+/]{43}=", headers.get("webhook-signature", ""))
+                if webhook_secret:
+                    evt = construct_webhook_event(raw_body, headers, webhook_secret)
+                    assert evt["event"] == "job.succeeded"
+                    assert evt["id"] == headers["webhook-id"]
+                    assert evt["data"]["job_id"] == shot["job_id"]
+                    print("8b. live Standard Webhooks delivery + HMAC signature verified:", headers["webhook-id"])
+                else:
+                    parsed = json.loads(raw_body.decode("utf-8"))
+                    assert parsed["event"] == "job.succeeded"
+                    assert parsed["id"] == headers["webhook-id"]
+                    assert parsed["data"]["job_id"] == shot["job_id"]
+                    print("8b. live Standard Webhooks delivery verified:", headers["webhook-id"])
+
+            purged = spork.delete_job(shot["job_id"])
+            assert purged["purged"] is True
+            print("9. delete_job:", purged)
+        finally:
+            if httpd is not None:
+                httpd.shutdown()
+                httpd.server_close()
 
         cutout = spork.remove_background_binary(
             image_url="https://spork.run/samples/lamp.jpg",
