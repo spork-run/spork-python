@@ -307,7 +307,7 @@ class TestSporkClient(unittest.TestCase):
         secret = "whsec_" + base64.b64encode(raw_key).decode("ascii")
         wh_id = "dlv_evt_77"
         now = 1760000000
-        body = '{"event":"job.succeeded","job_id":"job_77"}'
+        body = '{"id":"dlv_evt_77","event":"job.succeeded","timestamp":"2025-10-09T08:53:20.000Z","data":{"job_id":"job_77","status":"succeeded","credits_used":2}}'
         sig = base64.b64encode(hmac.new(raw_key, f"{wh_id}.{now}.{body}".encode(), hashlib.sha256).digest()).decode("ascii")
         evt = construct_webhook_event(
             body,
@@ -315,7 +315,7 @@ class TestSporkClient(unittest.TestCase):
             secret,
             now_sec=now,
         )
-        self.assertEqual(evt["job_id"], "job_77")
+        self.assertEqual(evt["data"]["job_id"], "job_77")
         with self.assertRaises(SporkError):
             construct_webhook_event(body, None, secret)
 
