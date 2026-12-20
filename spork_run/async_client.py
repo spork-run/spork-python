@@ -12,23 +12,25 @@ from .client import (
     FileInput,
     SporkClient,
     build_jobs_path,
+    build_upload,
     decode_binary_response,
     decode_json_response,
     decode_raw_text_response,
-    encode_multipart,
     parse_retry_after,
-    resolve_file_input,
 )
 from .constants import DEFAULT_BASE_URL, Endpoints
 from .errors import BinaryResult, RawTextResult, SporkTimeoutError, SporkTransportError
 from .types import (
     BillingPacksResponse,
+    CreateBillingPortalResponse,
+    CreateCheckoutResponse,
     EstimateCostResponse,
     GenerateImageResponse,
     GetBalanceResponse,
     GetJobResponse,
     HtmlToPdfResponse,
     ListJobsResponse,
+    ListSubscriptionsResponse,
     ListWebhookDeliveriesResponse,
     PurgeJobResponse,
     RemoveBackgroundResponse,
@@ -257,6 +259,27 @@ class AsyncSporkClient:
     async def get_billing_packs(self) -> BillingPacksResponse:
         return cast(BillingPacksResponse, await self._request_json("GET", Endpoints.BILLING_PACKS))
 
+    async def list_billing_subscriptions(self) -> ListSubscriptionsResponse:
+        return cast(ListSubscriptionsResponse, await self._request_json("GET", Endpoints.BILLING_SUBSCRIPTIONS))
+
+    async def create_billing_checkout(
+        self,
+        *,
+        success_url: str,
+        cancel_url: str,
+        pack_id: str | None = None,
+        plan_id: str | None = None,
+    ) -> CreateCheckoutResponse:
+        payload: dict[str, Any] = {"success_url": success_url, "cancel_url": cancel_url}
+        if pack_id is not None:
+            payload["pack_id"] = pack_id
+        if plan_id is not None:
+            payload["plan_id"] = plan_id
+        return cast(CreateCheckoutResponse, await self._request_json("POST", Endpoints.BILLING_CHECKOUT, payload))
+
+    async def create_billing_portal(self, *, return_url: str) -> CreateBillingPortalResponse:
+        return cast(CreateBillingPortalResponse, await self._request_json("POST", Endpoints.BILLING_PORTAL, {"return_url": return_url}))
+
     async def remove_background(self, *, idempotency_key: str | None = None, **params: Any) -> RemoveBackgroundResponse:
         return cast(RemoveBackgroundResponse, await self._request_json("POST", Endpoints.BG_REMOVE, {**params, "response": "json"}, idempotency_key=idempotency_key))
 
@@ -264,18 +287,34 @@ class AsyncSporkClient:
         return await self._request_binary("POST", Endpoints.BG_REMOVE, {**params, "response": "binary"}, idempotency_key=idempotency_key)
 
     async def remove_background_file(
-        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
+        self,
+        file: FileInput,
+        filename: str | None = None,
+        *,
+        content_type: str | None = None,
+        bg_image_file: FileInput | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> RemoveBackgroundResponse:
-        raw_bytes, name, mime = await asyncio.to_thread(resolve_file_input, file, filename, content_type)
-        ct, body = encode_multipart("image_file", raw_bytes, name, mime, {**params, "response": "json"})
+        ct, body = await asyncio.to_thread(
+            build_upload, "image_file", file, filename, content_type, {**params, "response": "json"}, {"bg_image_file": bg_image_file}
+        )
         status, headers, raw = await self._execute("POST", Endpoints.BG_REMOVE, raw_body=body, content_type=ct, accept="application/json", idempotency_key=idempotency_key)
         return cast(RemoveBackgroundResponse, decode_json_response(status, headers, raw))
 
     async def remove_background_file_binary(
-        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
+        self,
+        file: FileInput,
+        filename: str | None = None,
+        *,
+        content_type: str | None = None,
+        bg_image_file: FileInput | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> BinaryResult:
-        raw_bytes, name, mime = await asyncio.to_thread(resolve_file_input, file, filename, content_type)
-        ct, body = encode_multipart("image_file", raw_bytes, name, mime, {**params, "response": "binary"})
+        ct, body = await asyncio.to_thread(
+            build_upload, "image_file", file, filename, content_type, {**params, "response": "binary"}, {"bg_image_file": bg_image_file}
+        )
         status, headers, raw = await self._execute("POST", Endpoints.BG_REMOVE, raw_body=body, content_type=ct, accept="application/octet-stream, image/*", idempotency_key=idempotency_key)
         return decode_binary_response(status, headers, raw)
 
@@ -286,18 +325,34 @@ class AsyncSporkClient:
         return await self._request_binary("POST", Endpoints.IMAGE, {**params, "response": "binary"}, idempotency_key=idempotency_key)
 
     async def image_transform_file(
-        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
+        self,
+        file: FileInput,
+        filename: str | None = None,
+        *,
+        content_type: str | None = None,
+        watermark_file: FileInput | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> TransformImageResponse:
-        raw_bytes, name, mime = await asyncio.to_thread(resolve_file_input, file, filename, content_type)
-        ct, body = encode_multipart("image_file", raw_bytes, name, mime, {**params, "response": "json"})
+        ct, body = await asyncio.to_thread(
+            build_upload, "image_file", file, filename, content_type, {**params, "response": "json"}, {"watermark_file": watermark_file}
+        )
         status, headers, raw = await self._execute("POST", Endpoints.IMAGE, raw_body=body, content_type=ct, accept="application/json", idempotency_key=idempotency_key)
         return cast(TransformImageResponse, decode_json_response(status, headers, raw))
 
     async def image_transform_file_binary(
-        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
+        self,
+        file: FileInput,
+        filename: str | None = None,
+        *,
+        content_type: str | None = None,
+        watermark_file: FileInput | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> BinaryResult:
-        raw_bytes, name, mime = await asyncio.to_thread(resolve_file_input, file, filename, content_type)
-        ct, body = encode_multipart("image_file", raw_bytes, name, mime, {**params, "response": "binary"})
+        ct, body = await asyncio.to_thread(
+            build_upload, "image_file", file, filename, content_type, {**params, "response": "binary"}, {"watermark_file": watermark_file}
+        )
         status, headers, raw = await self._execute("POST", Endpoints.IMAGE, raw_body=body, content_type=ct, accept="application/octet-stream, image/*", idempotency_key=idempotency_key)
         return decode_binary_response(status, headers, raw)
 
@@ -336,16 +391,14 @@ class AsyncSporkClient:
     async def transcribe_file(
         self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> TranscribeAudioResponse:
-        raw_bytes, name, mime = await asyncio.to_thread(resolve_file_input, file, filename, content_type)
-        ct, body = encode_multipart("file", raw_bytes, name, mime, {**params, "response": "json"})
+        ct, body = await asyncio.to_thread(build_upload, "file", file, filename, content_type, {**params, "response": "json"})
         status, headers, raw = await self._execute("POST", Endpoints.TRANSCRIBE, raw_body=body, content_type=ct, accept="application/json", idempotency_key=idempotency_key)
         return cast(TranscribeAudioResponse, decode_json_response(status, headers, raw))
 
     async def transcribe_file_raw(
         self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> RawTextResult:
-        raw_bytes, name, mime = await asyncio.to_thread(resolve_file_input, file, filename, content_type)
-        ct, body = encode_multipart("file", raw_bytes, name, mime, {**params, "response": "raw"})
+        ct, body = await asyncio.to_thread(build_upload, "file", file, filename, content_type, {**params, "response": "raw"})
         status, headers, raw = await self._execute(
             "POST", Endpoints.TRANSCRIBE, raw_body=body, content_type=ct, accept="text/plain, text/vtt, application/x-subrip", idempotency_key=idempotency_key
         )

@@ -20,13 +20,21 @@ jobs:
             const snap = JSON.parse(fs.readFileSync("openapi.snapshot.json", "utf8"));
             fetch("https://api.spork.run/openapi.json").then(r => r.json()).then(live => {
               const missing = [];
-              for (const [name, s] of Object.entries(snap.schemas)) {
+              // openapi.snapshot.json is the full OpenAPI document.
+              for (const [name, s] of Object.entries(snap.components?.schemas ?? {})) {
                 const liveS = live.components?.schemas?.[name];
                 if (!liveS) { missing.push(`Missing schema: ${name}`); continue; }
+                const snapProps = Object.keys(s.properties || {}).sort();
                 const liveProps = Object.keys(liveS.properties || {}).sort();
-                if (JSON.stringify(liveProps) !== JSON.stringify(s.properties)) {
-                  missing.push(`Schema ${name} properties changed:\n  snap: ${s.properties.join(",")}\n  live: ${liveProps.join(",")}`);
+                if (JSON.stringify(liveProps) !== JSON.stringify(snapProps)) {
+                  missing.push(`Schema ${name} properties changed:\n  snap: ${snapProps.join(",")}\n  live: ${liveProps.join(",")}`);
                 }
+              }
+              for (const name of Object.keys(live.components?.schemas ?? {})) {
+                if (!snap.components?.schemas?.[name]) missing.push(`New live schema not in snapshot: ${name}`);
+              }
+              for (const p of Object.keys(live.paths ?? {})) {
+                if (!snap.paths?.[p]) missing.push(`New live path not in snapshot: ${p}`);
               }
               if (missing.length) { console.error(missing.join("\n")); process.exit(1); }
               console.log("OK: snapshot matches live OpenAPI", live.info?.version);

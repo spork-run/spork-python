@@ -17,6 +17,8 @@ class SporkTimeoutError(SporkTransportError):
 
 
 class SporkApiError(SporkError):
+    """Non-2xx response from the API. ``code`` is the machine-readable ``error`` field of the body."""
+
     def __init__(
         self,
         status: int,
@@ -51,16 +53,27 @@ class SporkApiError(SporkError):
 
 @dataclass(frozen=True)
 class BinaryResult:
+    """Raw bytes from a ``*_binary`` call plus the billing headers the API sends with them."""
+
     data: bytes
     content_type: str
     job_id: str | None
     credits_charged: int
     result_url: str | None
+    #: ``X-Credits-Remaining``: spendable balance after this call (``None`` if the header is absent).
+    credits_remaining: int | None = None
+    #: ``True`` when the API replayed a stored result for a reused ``Idempotency-Key`` (no new charge).
+    idempotent_replay: bool = False
 
 
 @dataclass(frozen=True)
 class RawTextResult:
+    """Plain text / SRT / VTT body from a ``transcribe*_raw`` call plus its billing headers."""
+
     text: str
     content_type: str
     job_id: str | None
     credits_charged: int
+    result_url: str | None = None
+    credits_remaining: int | None = None
+    idempotent_replay: bool = False

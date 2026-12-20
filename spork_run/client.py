@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import email.utils
+import http.client
 import json
 import math
 import mimetypes
@@ -19,12 +20,15 @@ from .constants import DEFAULT_BASE_URL, Endpoints
 from .errors import BinaryResult, RawTextResult, SporkApiError, SporkTimeoutError, SporkTransportError
 from .types import (
     BillingPacksResponse,
+    CreateBillingPortalResponse,
+    CreateCheckoutResponse,
     EstimateCostResponse,
     GenerateImageResponse,
     GetBalanceResponse,
     GetJobResponse,
     HtmlToPdfResponse,
     ListJobsResponse,
+    ListSubscriptionsResponse,
     ListWebhookDeliveriesResponse,
     PurgeJobResponse,
     RemoveBackgroundResponse,
@@ -64,7 +68,8 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
-FileInput = bytes | os.PathLike[str] | BinaryIO
+#: Upload source: raw bytes, a filesystem path (``str`` or ``os.PathLike``), or a binary file object.
+FileInput = bytes | bytearray | memoryview | str | os.PathLike[str] | BinaryIO
 
 
 def parse_retry_after(value: str | None) -> float | None:
@@ -91,7 +96,7 @@ def resolve_file_input(
     inferred_name = filename
     if isinstance(file, (bytes, bytearray, memoryview)):
         raw = bytes(file)
-    elif isinstance(file, os.PathLike):
+    elif isinstance(file, (str, os.PathLike)):
         path_str = os.fspath(file)
         if not inferred_name:
             inferred_name = os.path.basename(path_str)
@@ -107,7 +112,7 @@ def resolve_file_input(
             raise TypeError("File object must be opened in binary mode ('rb').")
         raw = bytes(chunk)
     else:
-        raise TypeError("file must be bytes, os.PathLike, or a binary file-like object.")
+        raise TypeError("file must be bytes, a path (str or os.PathLike), or a binary file-like object.")
 
     final_name = inferred_name or "upload"
     final_ct = content_type
@@ -123,18 +128,27 @@ def encode_multipart(
     filename: str,
     content_type: str = "application/octet-stream",
     fields: dict[str, Any] | None = None,
+    extra_files: dict[str, tuple[bytes, str, str]] | None = None,
 ) -> tuple[str, bytes]:
+    """Encode one primary file, optional extra files (``{field: (bytes, filename, content_type)}``) and form fields."""
     boundary = f"spork-{uuid.uuid4().hex}"
-    safe_name = filename.replace('"', "").replace("\r", "").replace("\n", "") or "upload"
-    safe_ct = content_type.replace("\r", "").replace("\n", "") or "application/octet-stream"
     parts: list[bytes] = []
-    parts.append(
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="{file_field}"; filename="{safe_name}"\r\n'
-        f"Content-Type: {safe_ct}\r\n\r\n".encode("utf-8")
-        + file_bytes
-        + b"\r\n"
-    )
+
+    def add_file(field: str, data: bytes, name: str, ctype: str) -> None:
+        safe_field = field.replace('"', "").replace("\r", "").replace("\n", "")
+        safe_name = name.replace('"', "").replace("\r", "").replace("\n", "") or "upload"
+        safe_ct = ctype.replace("\r", "").replace("\n", "") or "application/octet-stream"
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{safe_field}"; filename="{safe_name}"\r\n'
+            f"Content-Type: {safe_ct}\r\n\r\n".encode("utf-8")
+            + data
+            + b"\r\n"
+        )
+
+    add_file(file_field, file_bytes, filename, content_type)
+    for extra_field, (extra_bytes, extra_name, extra_ct) in (extra_files or {}).items():
+        add_file(extra_field, extra_bytes, extra_name, extra_ct)
     if fields:
         for k, v in fields.items():
             if v is None:
@@ -148,6 +162,23 @@ def encode_multipart(
             )
     parts.append(f"--{boundary}--\r\n".encode("utf-8"))
     return f"multipart/form-data; boundary={boundary}", b"".join(parts)
+
+
+def build_upload(
+    file_field: str,
+    file: FileInput,
+    filename: str | None,
+    content_type: str | None,
+    params: dict[str, Any],
+    extra_files: dict[str, FileInput | None] | None = None,
+) -> tuple[str, bytes]:
+    """Resolve ``file`` (plus any non-None ``extra_files``) and encode a multipart body."""
+    raw_bytes, name, mime = resolve_file_input(file, filename, content_type)
+    resolved_extra: dict[str, tuple[bytes, str, str]] = {}
+    for field, extra in (extra_files or {}).items():
+        if extra is not None:
+            resolved_extra[field] = resolve_file_input(extra)
+    return encode_multipart(file_field, raw_bytes, name, mime, params, resolved_extra)
 
 
 def build_jobs_path(
@@ -202,33 +233,44 @@ def decode_json_response(status: int, headers: dict[str, str], body: bytes) -> d
             headers.get("x-request-id"),
             {},
             parse_retry_after(headers.get("retry-after")),
+            body.decode("utf-8", errors="replace")[:2000] if body else None,
         )
+
+
+def _int_header(headers: dict[str, str], name: str) -> int | None:
+    raw = headers.get(name, "").strip()
+    return int(raw) if raw.isascii() and raw.isdigit() else None
+
+
+def _replayed(headers: dict[str, str]) -> bool:
+    return headers.get("idempotent-replayed", "").strip().lower() == "true"
 
 
 def decode_binary_response(status: int, headers: dict[str, str], body: bytes) -> BinaryResult:
     if status < 200 or status >= 300:
         raise decode_api_error(status, headers, body)
-    credits_raw = headers.get("x-credits-charged", "0")
-    credits_charged = int(credits_raw) if credits_raw.isdigit() else 0
     return BinaryResult(
         data=body,
         content_type=headers.get("content-type", "application/octet-stream"),
         job_id=headers.get("x-job-id"),
-        credits_charged=credits_charged,
+        credits_charged=_int_header(headers, "x-credits-charged") or 0,
         result_url=headers.get("x-result-url") or None,
+        credits_remaining=_int_header(headers, "x-credits-remaining"),
+        idempotent_replay=_replayed(headers),
     )
 
 
 def decode_raw_text_response(status: int, headers: dict[str, str], body: bytes) -> RawTextResult:
     if status < 200 or status >= 300:
         raise decode_api_error(status, headers, body)
-    credits_raw = headers.get("x-credits-charged", "0")
-    credits_charged = int(credits_raw) if credits_raw.isdigit() else 0
     return RawTextResult(
         text=body.decode("utf-8", errors="replace"),
         content_type=headers.get("content-type", "text/plain; charset=utf-8"),
         job_id=headers.get("x-job-id"),
-        credits_charged=credits_charged,
+        credits_charged=_int_header(headers, "x-credits-charged") or 0,
+        result_url=headers.get("x-result-url") or None,
+        credits_remaining=_int_header(headers, "x-credits-remaining"),
+        idempotent_replay=_replayed(headers),
     )
 
 
@@ -331,7 +373,7 @@ class SporkClient:
             req = urllib.request.Request(url, data=data, headers=headers, method=method)
             try:
                 status, resp_headers, body = self._opener(req, self._timeout)
-            except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+            except (urllib.error.URLError, TimeoutError, socket.timeout, OSError, http.client.HTTPException) as exc:
                 if not can_retry or i == attempts - 1:
                     if isinstance(exc, (TimeoutError, socket.timeout)) or (
                         isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, (TimeoutError, socket.timeout))
@@ -415,6 +457,30 @@ class SporkClient:
     def get_billing_packs(self) -> BillingPacksResponse:
         return cast(BillingPacksResponse, self._request_json("GET", Endpoints.BILLING_PACKS))
 
+    def list_billing_subscriptions(self) -> ListSubscriptionsResponse:
+        """Active monthly subscriptions on the account (owner key required)."""
+        return cast(ListSubscriptionsResponse, self._request_json("GET", Endpoints.BILLING_SUBSCRIPTIONS))
+
+    def create_billing_checkout(
+        self,
+        *,
+        success_url: str,
+        cancel_url: str,
+        pack_id: str | None = None,
+        plan_id: str | None = None,
+    ) -> CreateCheckoutResponse:
+        """Start a Stripe Checkout session for a credit pack (``pack_id``) or subscription (``plan_id``)."""
+        payload: dict[str, Any] = {"success_url": success_url, "cancel_url": cancel_url}
+        if pack_id is not None:
+            payload["pack_id"] = pack_id
+        if plan_id is not None:
+            payload["plan_id"] = plan_id
+        return cast(CreateCheckoutResponse, self._request_json("POST", Endpoints.BILLING_CHECKOUT, payload))
+
+    def create_billing_portal(self, *, return_url: str) -> CreateBillingPortalResponse:
+        """Open a Stripe Billing Portal session (manage or cancel subscriptions, invoices)."""
+        return cast(CreateBillingPortalResponse, self._request_json("POST", Endpoints.BILLING_PORTAL, {"return_url": return_url}))
+
     def remove_background(self, *, idempotency_key: str | None = None, **params: Any) -> RemoveBackgroundResponse:
         return cast(RemoveBackgroundResponse, self._request_json("POST", Endpoints.BG_REMOVE, {**params, "response": "json"}, idempotency_key=idempotency_key))
 
@@ -422,18 +488,31 @@ class SporkClient:
         return self._request_binary("POST", Endpoints.BG_REMOVE, {**params, "response": "binary"}, idempotency_key=idempotency_key)
 
     def remove_background_file(
-        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
+        self,
+        file: FileInput,
+        filename: str | None = None,
+        *,
+        content_type: str | None = None,
+        bg_image_file: FileInput | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> RemoveBackgroundResponse:
-        raw_bytes, name, mime = resolve_file_input(file, filename, content_type)
-        ct, body = encode_multipart("image_file", raw_bytes, name, mime, {**params, "response": "json"})
+        """Upload an image (multipart ``image_file``); ``bg_image_file`` optionally composites a background image."""
+        ct, body = build_upload("image_file", file, filename, content_type, {**params, "response": "json"}, {"bg_image_file": bg_image_file})
         status, headers, raw = self._execute("POST", Endpoints.BG_REMOVE, raw_body=body, content_type=ct, accept="application/json", idempotency_key=idempotency_key)
         return cast(RemoveBackgroundResponse, decode_json_response(status, headers, raw))
 
     def remove_background_file_binary(
-        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
+        self,
+        file: FileInput,
+        filename: str | None = None,
+        *,
+        content_type: str | None = None,
+        bg_image_file: FileInput | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> BinaryResult:
-        raw_bytes, name, mime = resolve_file_input(file, filename, content_type)
-        ct, body = encode_multipart("image_file", raw_bytes, name, mime, {**params, "response": "binary"})
+        ct, body = build_upload("image_file", file, filename, content_type, {**params, "response": "binary"}, {"bg_image_file": bg_image_file})
         status, headers, raw = self._execute("POST", Endpoints.BG_REMOVE, raw_body=body, content_type=ct, accept="application/octet-stream, image/*", idempotency_key=idempotency_key)
         return decode_binary_response(status, headers, raw)
 
@@ -444,18 +523,31 @@ class SporkClient:
         return self._request_binary("POST", Endpoints.IMAGE, {**params, "response": "binary"}, idempotency_key=idempotency_key)
 
     def image_transform_file(
-        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
+        self,
+        file: FileInput,
+        filename: str | None = None,
+        *,
+        content_type: str | None = None,
+        watermark_file: FileInput | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> TransformImageResponse:
-        raw_bytes, name, mime = resolve_file_input(file, filename, content_type)
-        ct, body = encode_multipart("image_file", raw_bytes, name, mime, {**params, "response": "json"})
+        """Upload an image (multipart ``image_file``); ``watermark_file`` optionally overlays a watermark image."""
+        ct, body = build_upload("image_file", file, filename, content_type, {**params, "response": "json"}, {"watermark_file": watermark_file})
         status, headers, raw = self._execute("POST", Endpoints.IMAGE, raw_body=body, content_type=ct, accept="application/json", idempotency_key=idempotency_key)
         return cast(TransformImageResponse, decode_json_response(status, headers, raw))
 
     def image_transform_file_binary(
-        self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
+        self,
+        file: FileInput,
+        filename: str | None = None,
+        *,
+        content_type: str | None = None,
+        watermark_file: FileInput | None = None,
+        idempotency_key: str | None = None,
+        **params: Any,
     ) -> BinaryResult:
-        raw_bytes, name, mime = resolve_file_input(file, filename, content_type)
-        ct, body = encode_multipart("image_file", raw_bytes, name, mime, {**params, "response": "binary"})
+        ct, body = build_upload("image_file", file, filename, content_type, {**params, "response": "binary"}, {"watermark_file": watermark_file})
         status, headers, raw = self._execute("POST", Endpoints.IMAGE, raw_body=body, content_type=ct, accept="application/octet-stream, image/*", idempotency_key=idempotency_key)
         return decode_binary_response(status, headers, raw)
 
@@ -494,16 +586,14 @@ class SporkClient:
     def transcribe_file(
         self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> TranscribeAudioResponse:
-        raw_bytes, name, mime = resolve_file_input(file, filename, content_type)
-        ct, body = encode_multipart("file", raw_bytes, name, mime, {**params, "response": "json"})
+        ct, body = build_upload("file", file, filename, content_type, {**params, "response": "json"})
         status, headers, raw = self._execute("POST", Endpoints.TRANSCRIBE, raw_body=body, content_type=ct, accept="application/json", idempotency_key=idempotency_key)
         return cast(TranscribeAudioResponse, decode_json_response(status, headers, raw))
 
     def transcribe_file_raw(
         self, file: FileInput, filename: str | None = None, *, content_type: str | None = None, idempotency_key: str | None = None, **params: Any
     ) -> RawTextResult:
-        raw_bytes, name, mime = resolve_file_input(file, filename, content_type)
-        ct, body = encode_multipart("file", raw_bytes, name, mime, {**params, "response": "raw"})
+        ct, body = build_upload("file", file, filename, content_type, {**params, "response": "raw"})
         status, headers, raw = self._execute(
             "POST", Endpoints.TRANSCRIBE, raw_body=body, content_type=ct, accept="text/plain, text/vtt, application/x-subrip", idempotency_key=idempotency_key
         )

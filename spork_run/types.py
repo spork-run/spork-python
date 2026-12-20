@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Literal, TypedDict
 
+WebhookFormat = Literal["auto", "spork", "slack", "discord", "telegram", "teams", "google_chat", "mattermost", "ntfy"]
+
 class RemoveBackgroundRequest(TypedDict, total=False):
     image_url: str
     format: Literal["image/png", "image/webp", "image/jpeg", "png", "webp", "jpeg", "jpg", "auto"]
@@ -388,7 +390,7 @@ class RotateWebhookSecretResponse(TypedDict):
 class TestWebhookResponse(TypedDict, total=False):
     delivery_id: str
     delivered: bool
-    format: str
+    format: WebhookFormat
     attempts: int
     http_status: int | None
     latency_ms: int
@@ -396,3 +398,40 @@ class TestWebhookResponse(TypedDict, total=False):
 
 class ListWebhookDeliveriesResponse(TypedDict):
     deliveries: list[dict[str, Any]]
+
+class AccountSubscription(TypedDict):
+    plan_id: Literal["starter", "builder", "growth", "scale"]
+    plan_name: str
+    credits: int
+    monthly_price_cents: int
+    status: str
+    cancel_at_period_end: bool
+    current_period_end: str | None
+
+class ListSubscriptionsResponse(TypedDict):
+    subscriptions: list[AccountSubscription]
+
+class CreateCheckoutRequest(TypedDict, total=False):
+    pack_id: Literal["2k", "11k", "25k", "150k"]
+    plan_id: Literal["starter", "builder", "growth", "scale"]
+    success_url: str
+    cancel_url: str
+
+class CreateCheckoutResponse(TypedDict, total=False):
+    checkout_url: str
+    session_id: str
+    pack_id: Literal["2k", "11k", "25k", "150k"]
+    plan_id: Literal["starter", "builder", "growth", "scale"]
+    credits: int
+    price_usd: float
+
+class CreateBillingPortalResponse(TypedDict):
+    portal_url: str
+
+class WebhookEvent(TypedDict):
+    """Body of a signed webhook in the default ``spork`` format (returned by ``construct_webhook_event``)."""
+
+    id: str
+    event: Literal["job.succeeded", "webhook.test"]
+    timestamp: str
+    data: dict[str, Any]

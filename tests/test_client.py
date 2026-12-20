@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import hmac
+import http.client
 import http.server
 import io
 import json
@@ -14,6 +15,8 @@ import unittest
 
 from spork_run import (
     AsyncSporkClient,
+    BinaryResult,
+    SporkTransportError,
     RawTextResult,
     SporkApiError,
     SporkClient,
@@ -439,6 +442,160 @@ class TestSporkClient(unittest.TestCase):
         self.assertFalse(verify_webhook_signature(body, {"webhook-id": wh_id, "webhook-timestamp": str(now), "webhook-signature": f"v1,{sig}"}, secret, tolerance_seconds=True, now_sec=now))  # type: ignore[arg-type]
         self.assertFalse(verify_webhook_signature(body, {"webhook-id": "dlv_bad id", "webhook-timestamp": str(now), "webhook-signature": f"v1,{sig}"}, secret, now_sec=now))
         self.assertFalse(verify_webhook_signature(body, {"webhook-id": wh_id, "webhook-timestamp": str(now), "webhook-signature": f"v1,{sig} " + ("x" * 4100)}, secret, now_sec=now))
+
+
+class _WerkzeugLikeHeaders:
+    """Mimics Flask/Werkzeug ``request.headers``: dict-like ``.items()`` but not a ``collections.abc.Mapping``."""
+
+    def __init__(self, pairs: list[tuple[str, str]]) -> None:
+        self._pairs = pairs
+
+    def __len__(self) -> int:
+        return len(self._pairs)
+
+    def items(self):
+        return iter(self._pairs)
+
+
+class TestApiParity(unittest.TestCase):
+    def test_webhook_accepts_non_mapping_headers_and_real_envelope(self) -> None:
+        import base64
+
+        raw_key = secrets.token_bytes(32)
+        secret = f"whsec_{base64.b64encode(raw_key).decode('ascii')}"
+        now = 1760000000
+        body = json.dumps(
+            {"id": "dlv_1", "event": "job.succeeded", "timestamp": "2025-10-09T08:53:20.000Z", "data": {"tool": "screenshot", "job_id": "job_1"}}
+        )
+        sig = base64.b64encode(hmac.new(raw_key, f"dlv_1.{now}.{body}".encode(), hashlib.sha256).digest()).decode("ascii")
+        headers = _WerkzeugLikeHeaders([("Webhook-Id", "dlv_1"), ("Webhook-Timestamp", str(now)), ("Webhook-Signature", f"v1,{sig}")])
+        self.assertTrue(verify_webhook_signature(body, headers, secret, now_sec=now))
+        event = construct_webhook_event(body, headers, secret, now_sec=now)
+        self.assertEqual((event["id"], event["event"], event["data"]["job_id"]), ("dlv_1", "job.succeeded", "job_1"))
+        self.assertFalse(verify_webhook_signature(body, _WerkzeugLikeHeaders([]), secret, now_sec=now))
+        self.assertFalse(verify_webhook_signature(body, object(), secret, now_sec=now))  # type: ignore[arg-type]
+
+    def test_binary_and_raw_results_expose_billing_headers(self) -> None:
+        hdrs = {
+            "content-type": "image/png",
+            "x-job-id": "job_b",
+            "x-credits-charged": "2",
+            "x-credits-remaining": "998",
+            "x-result-url": "https://cdn.example/r.png",
+            "idempotent-replayed": "true",
+        }
+        client = SporkClient("spork_live_123", opener=lambda req, t: (200, hdrs, b"\x89PNG"))
+        res = client.screenshot_binary(url="https://example.com")
+        self.assertIsInstance(res, BinaryResult)
+        self.assertEqual((res.credits_charged, res.credits_remaining, res.idempotent_replay), (2, 998, True))
+        raw = client.transcribe_raw(audio_url="https://example.com/a.mp3", response_format="vtt")
+        self.assertEqual((raw.result_url, raw.credits_remaining, raw.idempotent_replay), ("https://cdn.example/r.png", 998, True))
+
+        bare = SporkClient("spork_live_123", opener=lambda req, t: (200, {"x-credits-charged": "1"}, b"x")).html_to_pdf_binary(html="<p>x</p>")
+        self.assertIsNone(bare.credits_remaining)
+        self.assertFalse(bare.idempotent_replay)
+
+    def test_secondary_multipart_files_and_str_paths(self) -> None:
+        seen: list[bytes] = []
+
+        def fake_open(req, timeout):
+            seen.append(req.data or b"")
+            return 200, {"content-type": "image/png"}, json.dumps({"job_id": "j"}).encode()
+
+        client = SporkClient("spork_live_123", opener=fake_open)
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = os.path.join(tmp, "shoe.png")
+            with open(img_path, "wb") as fh:
+                fh.write(b"\x89PNGshoe")
+            client.remove_background_file(img_path, bg_image_file=b"\xff\xd8bg", crop=True)
+            client.image_transform_file_binary(img_path, watermark_file=io.BytesIO(b"\x89PNGwm"), watermark_position="tile")
+            client.image_transform_file(b"\x89PNG", "a.png")
+
+            async def run_async() -> bytes:
+                captured: list[bytes] = []
+
+                async def transport(method, url, headers, data, timeout):
+                    captured.append(data or b"")
+                    return 200, {}, b'{"job_id": "j"}'
+
+                ac = AsyncSporkClient("spork_live_123", transport=transport)
+                await ac.remove_background_file_binary(img_path, bg_image_file=img_path)
+                return captured[0]
+
+            async_body = asyncio.run(run_async()).decode("latin1")
+
+        bg = seen[0].decode("latin1")
+        self.assertIn('name="image_file"; filename="shoe.png"', bg)
+        self.assertIn("\x89PNGshoe", bg)
+        self.assertIn('name="bg_image_file"; filename="upload"', bg)
+        self.assertIn('name="crop"\r\n\r\ntrue', bg)
+        wm = seen[1].decode("latin1")
+        self.assertIn('name="watermark_file"', wm)
+        self.assertIn("\x89PNGwm", wm)
+        self.assertNotIn("watermark_file", seen[2].decode("latin1"))
+        self.assertNotIn("bg_image_file", seen[2].decode("latin1"))
+        self.assertIn('name="bg_image_file"; filename="shoe.png"', async_body)
+        with self.assertRaises(TypeError):
+            client.image_transform_file(12345)  # type: ignore[arg-type]
+
+    def test_billing_endpoints_sync_and_async(self) -> None:
+        calls: list[tuple[str, str, dict]] = []
+
+        def fake_open(req, timeout):
+            body = json.loads(req.data.decode()) if req.data else {}
+            calls.append((req.get_method(), req.full_url, body))
+            if req.full_url.endswith("/subscriptions"):
+                return 200, {}, b'{"subscriptions": []}'
+            if req.full_url.endswith("/portal"):
+                return 200, {}, b'{"portal_url": "https://billing.stripe.com/p/x"}'
+            return 200, {}, b'{"checkout_url": "https://checkout.stripe.com/c/x", "session_id": "cs_1", "pack_id": "2k", "credits": 2000, "price_usd": 10}'
+
+        client = SporkClient("spork_live_123", opener=fake_open)
+        self.assertEqual(client.list_billing_subscriptions()["subscriptions"], [])
+        co = client.create_billing_checkout(success_url="https://a.example/ok", cancel_url="https://a.example/no", pack_id="2k")
+        self.assertEqual(co["session_id"], "cs_1")
+        self.assertEqual(client.create_billing_portal(return_url="https://a.example/")["portal_url"], "https://billing.stripe.com/p/x")
+        self.assertEqual(calls[0][:2], ("GET", "https://api.spork.run/v1/billing/subscriptions"))
+        self.assertEqual(calls[1], ("POST", "https://api.spork.run/v1/billing/checkout", {"success_url": "https://a.example/ok", "cancel_url": "https://a.example/no", "pack_id": "2k"}))
+        self.assertEqual(calls[2], ("POST", "https://api.spork.run/v1/billing/portal", {"return_url": "https://a.example/"}))
+
+        async def run_async() -> list[tuple[str, str]]:
+            seen: list[tuple[str, str]] = []
+
+            async def transport(method, url, headers, data, timeout):
+                seen.append((method, url))
+                return 200, {}, b'{"subscriptions": [], "portal_url": "p", "checkout_url": "c"}'
+
+            ac = AsyncSporkClient("spork_live_123", transport=transport)
+            await ac.list_billing_subscriptions()
+            await ac.create_billing_checkout(success_url="https://a/", cancel_url="https://a/", plan_id="starter")
+            await ac.create_billing_portal(return_url="https://a/")
+            return seen
+
+        self.assertEqual(
+            [u for _, u in asyncio.run(run_async())],
+            [f"https://api.spork.run/v1/billing/{p}" for p in ("subscriptions", "checkout", "portal")],
+        )
+
+    def test_http_client_exceptions_become_transport_errors(self) -> None:
+        attempts = 0
+
+        def flaky(req, timeout):
+            nonlocal attempts
+            attempts += 1
+            raise http.client.IncompleteRead(b"partial")
+
+        client = SporkClient("spork_live_123", max_retries=1, opener=flaky)
+        with self.assertRaises(SporkTransportError):
+            client.get_balance()
+        self.assertEqual(attempts, 2)
+
+    def test_non_json_2xx_keeps_raw_body(self) -> None:
+        client = SporkClient("spork_live_123", opener=lambda req, t: (200, {}, b"<html>proxy</html>"))
+        with self.assertRaises(SporkApiError) as ctx:
+            client.get_balance()
+        self.assertEqual(ctx.exception.code, "invalid_response")
+        self.assertEqual(ctx.exception.raw_body, "<html>proxy</html>")
 
 
 if __name__ == "__main__":

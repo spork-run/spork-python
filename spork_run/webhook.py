@@ -7,8 +7,8 @@ import hmac
 import json
 import re
 import time
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Iterable, Mapping
+from typing import Any, Protocol, Union
 
 from .errors import SporkError
 
@@ -21,12 +21,24 @@ _MAX_WEBHOOK_ID_LENGTH = 256
 _MAX_SIGNATURE_HEADER_LENGTH = 4096
 
 
-def _get_header(headers: Mapping[str, str] | None, name: str) -> str:
-    if not headers or not isinstance(headers, Mapping):
+class _HeaderItems(Protocol):
+    def items(self) -> Iterable[tuple[str, str]]: ...
+
+
+#: Any header container with ``.items()``: dict, Starlette/FastAPI, Django ``request.headers`` or
+#: ``request.META``, aiohttp, and Flask/Werkzeug ``request.headers`` (which is not a ``Mapping``).
+HeadersLike = Union[Mapping[str, str], _HeaderItems]
+
+
+def _get_header(headers: HeadersLike | None, name: str) -> str:
+    if not headers:
+        return ""
+    items = getattr(headers, "items", None)
+    if not callable(items):
         return ""
     target = name.lower()
     wsgi_target = f"http_{target.replace('-', '_')}"
-    for k, v in headers.items():
+    for k, v in items():
         if isinstance(k, str):
             norm = k.lower()
             if (norm == target or norm == wsgi_target) and isinstance(v, str):
@@ -54,7 +66,7 @@ def _decode_webhook_secret(webhook_secret: str) -> bytes:
 
 def verify_webhook_signature(
     raw_body: str | bytes,
-    headers: Mapping[str, str] | None,
+    headers: HeadersLike | None,
     webhook_secret: str | None,
     tolerance_seconds: int = 300,
     now_sec: int | None = None,
@@ -118,7 +130,7 @@ def verify_webhook_signature(
 
 def construct_webhook_event(
     raw_body: str | bytes,
-    headers: Mapping[str, str] | None,
+    headers: HeadersLike | None,
     webhook_secret: str | None,
     tolerance_seconds: int = 300,
     now_sec: int | None = None,

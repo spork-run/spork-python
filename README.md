@@ -94,7 +94,7 @@ async with httpx.AsyncClient(follow_redirects=False) as http:
 
 ## Local File Uploads, Raw Captions & Error Helpers
 
-`*_file` methods accept `Path`, raw `bytes`, or binary file objects (`BinaryIO`) with automatic filename and MIME detection:
+`*_file` methods accept a path (`str` or `Path`), raw `bytes`, or binary file objects (`BinaryIO`) with automatic filename and MIME detection. `remove_background_file*` also takes `bg_image_file=` and `image_transform_file*` takes `watermark_file=` for a second upload. `BinaryResult` / `RawTextResult` carry `job_id`, `credits_charged`, `credits_remaining`, `result_url` and `idempotent_replay` from the response headers:
 
 ```python
 from pathlib import Path
@@ -132,7 +132,10 @@ event = construct_webhook_event(
     request.headers,
     os.environ["SPORK_WEBHOOK_SECRET"],
 )
+# event == {"id": "...", "event": "job.succeeded", "timestamp": "...", "data": {...}}  (typed as WebhookEvent)
 ```
+
+`request.headers` can be a dict, Starlette/FastAPI, Django (`request.headers` or `request.META`), aiohttp, or Flask/Werkzeug headers.
 
 ## All 8 Tools & Helpers
 
@@ -147,7 +150,7 @@ event = construct_webhook_event(
 | Audio transcription (Whisper, SRT/VTT) | `transcribe`, `transcribe_raw`, `transcribe_file`, `transcribe_file_raw` | `POST /v1/transcribe` | 1 credit/min ($0.30/hr) |
 | FLUX.2 image generation & editing | `generate_image`, `generate_image_binary` | `POST /v1/image-generate` | from 2 credits ($0.01) |
 
-Account, jobs & webhooks (0 credits): `get_balance`, `estimate_cost`, `list_jobs`, `get_job`, `delete_job`, `download_job`, `get_usage`, `get_billing_packs`, `get_webhook_secret`, `rotate_webhook_secret`, `test_webhook`, `list_webhook_deliveries`.
+Account, jobs & webhooks (0 credits): `get_balance`, `estimate_cost`, `list_jobs`, `get_job`, `delete_job`, `download_job`, `get_usage`, `get_billing_packs`, `list_billing_subscriptions`, `create_billing_checkout`, `create_billing_portal`, `get_webhook_secret`, `rotate_webhook_secret`, `test_webhook`, `list_webhook_deliveries`.
 
 ## Security & Supply Chain
 
