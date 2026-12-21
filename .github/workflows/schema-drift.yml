@@ -4,6 +4,19 @@ on:
   schedule:
     - cron: '0 6 * * 1'
   workflow_dispatch:
+  # Also run whenever the snapshot or the checker itself changes, so a
+  # mismatch between them is caught at the change, not at the next cron.
+  pull_request:
+    paths:
+      - openapi.snapshot.json
+      - .github/scripts/schema-drift.mjs
+      - .github/workflows/schema-drift.yml
+  push:
+    branches: [main]
+    paths:
+      - openapi.snapshot.json
+      - .github/scripts/schema-drift.mjs
+      - .github/workflows/schema-drift.yml
 
 jobs:
   drift:
