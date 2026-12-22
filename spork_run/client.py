@@ -257,6 +257,7 @@ def decode_binary_response(status: int, headers: dict[str, str], body: bytes) ->
         result_url=headers.get("x-result-url") or None,
         credits_remaining=_int_header(headers, "x-credits-remaining"),
         idempotent_replay=_replayed(headers),
+        partial_load=headers.get("x-partial-load", "").strip().lower() == "true",
     )
 
 
