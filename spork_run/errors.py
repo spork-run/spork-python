@@ -64,6 +64,8 @@ class BinaryResult:
     credits_remaining: int | None = None
     #: ``True`` when the API replayed a stored result for a reused ``Idempotency-Key`` (no new charge).
     idempotent_replay: bool = False
+    #: ``True`` when the page was still loading at the wait limit (``X-Partial-Load``).
+    partial_load: bool = False
 
 
 @dataclass(frozen=True)

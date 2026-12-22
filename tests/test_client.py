@@ -483,17 +483,20 @@ class TestApiParity(unittest.TestCase):
             "x-credits-remaining": "998",
             "x-result-url": "https://cdn.example/r.png",
             "idempotent-replayed": "true",
+            "x-partial-load": "true",
         }
         client = SporkClient("spork_live_123", opener=lambda req, t: (200, hdrs, b"\x89PNG"))
         res = client.screenshot_binary(url="https://example.com")
         self.assertIsInstance(res, BinaryResult)
         self.assertEqual((res.credits_charged, res.credits_remaining, res.idempotent_replay), (2, 998, True))
+        self.assertTrue(res.partial_load)
         raw = client.transcribe_raw(audio_url="https://example.com/a.mp3", response_format="vtt")
         self.assertEqual((raw.result_url, raw.credits_remaining, raw.idempotent_replay), ("https://cdn.example/r.png", 998, True))
 
         bare = SporkClient("spork_live_123", opener=lambda req, t: (200, {"x-credits-charged": "1"}, b"x")).html_to_pdf_binary(html="<p>x</p>")
         self.assertIsNone(bare.credits_remaining)
         self.assertFalse(bare.idempotent_replay)
+        self.assertFalse(bare.partial_load)
 
     def test_secondary_multipart_files_and_str_paths(self) -> None:
         seen: list[bytes] = []

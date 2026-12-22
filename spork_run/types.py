@@ -1,10 +1,22 @@
-"""Generated from OpenAPI 0.8.0 (fcf704e4e868). Do not edit manually."""
+"""Generated from OpenAPI 0.8.0 (071b9ec9fb9e). Do not edit manually."""
 
 from __future__ import annotations
 
 from typing import Any, Literal, TypedDict
 
 WebhookFormat = Literal["auto", "spork", "slack", "discord", "telegram", "teams", "google_chat", "mattermost", "ntfy"]
+
+class _PageNotes(TypedDict, total=False):
+    #: True when the page was still loading at the wait limit, so late content may be missing.
+    partial_load: bool
+
+class _PageTextNotes(_PageNotes, total=False):
+    #: HTTP status the page answered with, when the browser reported one.
+    http_status: int
+
+class _ImageNotes(TypedDict, total=False):
+    #: True when the image came back in a different format from the one requested; see the content type.
+    format_fallback: bool
 
 class RemoveBackgroundRequest(TypedDict, total=False):
     image_url: str
@@ -33,7 +45,7 @@ class RemoveBackgroundRequest(TypedDict, total=False):
     webhook_url: str
     webhook_format: Literal["auto", "spork", "slack", "discord", "telegram", "teams", "google_chat", "mattermost", "ntfy"]
 
-class RemoveBackgroundResponse(TypedDict):
+class RemoveBackgroundResponse(_ImageNotes):
     job_id: str
     status: Literal["succeeded"]
     idempotent_replay: bool
@@ -67,7 +79,7 @@ class TransformImageRequest(TypedDict, total=False):
     webhook_url: str
     webhook_format: Literal["auto", "spork", "slack", "discord", "telegram", "teams", "google_chat", "mattermost", "ntfy"]
 
-class TransformImageResponse(TypedDict):
+class TransformImageResponse(_ImageNotes):
     job_id: str
     status: Literal["succeeded"]
     idempotent_replay: bool
@@ -110,7 +122,7 @@ class HtmlToPdfRequest(TypedDict, total=False):
     webhook_url: str
     webhook_format: Literal["auto", "spork", "slack", "discord", "telegram", "teams", "google_chat", "mattermost", "ntfy"]
 
-class HtmlToPdfResponse(TypedDict):
+class HtmlToPdfResponse(_PageNotes):
     job_id: str
     status: Literal["succeeded"]
     idempotent_replay: bool
@@ -153,7 +165,7 @@ class ScreenshotWebsiteRequest(TypedDict, total=False):
     webhook_url: str
     webhook_format: Literal["auto", "spork", "slack", "discord", "telegram", "teams", "google_chat", "mattermost", "ntfy"]
 
-class ScreenshotWebsiteResponse(TypedDict):
+class ScreenshotWebsiteResponse(_PageNotes):
     job_id: str
     status: Literal["succeeded"]
     idempotent_replay: bool
@@ -183,7 +195,7 @@ class UrlToMarkdownRequest(TypedDict, total=False):
     webhook_url: str
     webhook_format: Literal["auto", "spork", "slack", "discord", "telegram", "teams", "google_chat", "mattermost", "ntfy"]
 
-class UrlToMarkdownResponse(TypedDict):
+class UrlToMarkdownResponse(_PageTextNotes):
     job_id: str
     status: Literal["succeeded"]
     idempotent_replay: bool
@@ -212,7 +224,7 @@ class UrlToJsonRequest(TypedDict, total=False):
     webhook_url: str
     webhook_format: Literal["auto", "spork", "slack", "discord", "telegram", "teams", "google_chat", "mattermost", "ntfy"]
 
-class UrlToJsonResponse(TypedDict):
+class UrlToJsonResponse(_PageTextNotes):
     job_id: str
     status: Literal["succeeded"]
     idempotent_replay: bool

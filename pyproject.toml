@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spork-run"
-version = "0.3.0"
+version = "0.4.0"
 description = "Zero-dependency Python SDK (sync + asyncio) for HTML to PDF, website screenshots, URL to Markdown/JSON, background removal, WebP/AVIF resizing, Whisper SRT/VTT transcription, and FLUX.2."
 readme = "README.md"
 requires-python = ">=3.10"
